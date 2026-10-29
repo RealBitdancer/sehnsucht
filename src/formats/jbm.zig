@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "JBM";
+pub const invalid_file = fmt.invalidFile(error.InvalidJbm, format_name);
 pub const extensions = &.{".jbm"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(JbmSource);
 
 const id_word: u16 = 2;
 const header_bytes = 32;
@@ -26,7 +28,6 @@ const cmd_end: u8 = 0xff;
 const note_off_bit: u8 = 0x80;
 const tl_xor: u8 = 0x3f;
 
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
 const perc_op = [_]u8{ 0x14, 0x12, 0x15, 0x11 };
 const perc_ch = [_]u8{ 6, 7, 8, 8, 7 };
 const perc_on = [_]u8{ 0x10, 0x08, 0x04, 0x02, 0x01 };
@@ -264,7 +265,7 @@ const JbmSource = struct {
             return;
         }
         if (ch >= melodic_voices) return;
-        const op = op_offset[ch];
+        const op = fm.operator_offsets[ch];
         chip.writeReg(0x20 + op, patch.mod_char);
         chip.writeReg(0x40 + op, patch.mod_level ^ tl_xor);
         chip.writeReg(0x60 + op, patch.mod_ad);
@@ -303,7 +304,7 @@ const JbmSource = struct {
             return;
         }
         if (ch >= melodic_voices) return;
-        chip.writeReg(0x43 + op_offset[ch], level);
+        chip.writeReg(0x43 + fm.operator_offsets[ch], level);
     }
 
     fn takeVoiceByte(self: *const JbmSource, pos: *usize) error{InvalidJbm}!u8 {
@@ -409,7 +410,6 @@ const JbmSource = struct {
     pub fn info(_: *JbmSource) fmt.TrackInfo {
         return .{
             .format_name = format_name,
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
             .archive_track_count = 0,
@@ -446,26 +446,20 @@ const JbmSource = struct {
     }
 
     pub fn sequenceView(self: *JbmSource) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .event_stream,
             .track_count = if (self.rhythm) voice_count else melodic_voices,
             .channel_count = if (self.rhythm) voice_count else melodic_voices,
             .tick_rate = @max(1, pit_hz / @as(u32, self.divisor)),
             .length_ticks = @intCast(@min(self.total_ticks, std.math.maxInt(u32))),
-            .track = jbmTrack,
-            .eventAt = jbmEventAt,
-            .eventsInRange = jbmEventsInRange,
             .event_count = @intCast(self.events.len),
-        };
+        });
     }
 
     pub fn instrumentBank(self: *JbmSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = @intCast(self.inscount),
-            .get = jbmInstrument,
-        };
+        });
     }
 
     pub fn deinit(self: *JbmSource, gpa: std.mem.Allocator) void {
@@ -473,46 +467,28 @@ const JbmSource = struct {
         gpa.free(self.file);
         gpa.destroy(self);
     }
-};
 
-fn jbmTrack(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self: *JbmSource = @ptrCast(@alignCast(ptr));
-    if (index >= voice_count) return .{};
-    const drum = self.rhythm and index > 5;
-    return .{
-        .channel = @intCast(index),
-        .kind = if (drum) .drum else .melodic,
-        .in_use = self.voice[index].used,
-    };
-}
-
-fn jbmEventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self: *JbmSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.events.len) return .{};
-    return self.events[index];
-}
-
-fn jbmEventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self: *JbmSource = @ptrCast(@alignCast(ptr));
-    var written: u16 = 0;
-    var total: u32 = 0;
-    for (self.events) |ev| {
-        if (ev.tick < tick0 or ev.tick >= tick1) continue;
-        total += 1;
-        if (written < dest.len) {
-            dest[written] = ev;
-            written += 1;
-        }
+    pub fn trackAt(self: *JbmSource, index: u16) view.SequenceTrack {
+        if (index >= voice_count) return .{};
+        const drum = self.rhythm and index > 5;
+        return .{
+            .channel = @intCast(index),
+            .kind = if (drum) .drum else .melodic,
+            .in_use = self.voice[index].used,
+        };
     }
-    return .{ .written = written, .total_in_range = total };
-}
 
-fn jbmInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *JbmSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.inscount) return .{};
-    const patch = self.patchAt(@intCast(index)) orelse return .{};
-    return .{ .patch = .{ .opl_2op = patch.oplPatch() } };
-}
+    pub fn eventAt(self: *JbmSource, index: u32) view.SequenceEvent {
+        if (index >= self.events.len) return .{};
+        return self.events[index];
+    }
+
+    pub fn instrumentAt(self: *JbmSource, index: u16) view.InstrumentInfo {
+        if (index >= self.inscount) return .{};
+        const patch = self.patchAt(@intCast(index)) orelse return .{};
+        return .{ .patch = .{ .opl_2op = patch.oplPatch() } };
+    }
+};
 
 fn indexVoice(
     gpa: std.mem.Allocator,
@@ -660,7 +636,7 @@ pub fn load(
         startVoice(src, ch);
     }
 
-    ctx.chip.writeReg(0x01, 0x20);
+    fm.enableWaveSelect(ctx.chip);
     ctx.chip.writeReg(0xbd, bdreg);
     ctx.chip.flush();
     return fmt.MusicSource.init(src, visualizer_name);
@@ -869,7 +845,7 @@ test "jbm song boundary restarts every voice to match the index" {
 
     const sv = src.views().sequence.?;
     var dest: [8]view.SequenceEvent = undefined;
-    const replay = sv.eventsInRange.?(sv.ctx, 3, 4, &dest);
+    const replay = sv.readTicks(3, 4, &dest);
     try std.testing.expectEqual(@as(u16, 2), replay.written);
     try std.testing.expectEqual(@as(u16, 0), dest[1].track);
     try std.testing.expectEqual(view.SequenceEventKind.duration_note, dest[1].kind);

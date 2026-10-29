@@ -54,13 +54,16 @@ scope.
 
 ## Building and testing
 
-The README covers building. Before opening a pull request:
+The README covers building. Run these checks before opening a pull request.
 
-1. `zig fmt --check .`
+1. `zig fmt --check build.zig build.zig.zon src`
 2. `zig build`
 3. `zig build test`
 
-GitHub Actions runs the same shape of checks on Linux, macOS, and Windows.
+GitHub Actions builds and tests on Linux, macOS, and Windows. The Linux job
+also checks formatting. The command names the project files explicitly
+because `zig fmt --check .` also checks old dependencies in `zig-pkg/`.
+
 Add or update tests when you change playback, loading, or plugin contracts.
 Include new modules in `src/tests.zig` so the test root analyzes them explicitly.
 Tests should cover behavior, malformed input, and ownership. They should not

@@ -1,0 +1,19 @@
+#EXTM3U
+#PLAYLIST:Faust Music Creator
+# Remote FMC set from Modland. Faust modules. SNGPlay and Adlib Tracker
+# 1.0 share the extension and are listed separately.
+
+#EXTINF:-1,Cadaver - Iron Maiden
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/iron%20maiden.sng
+#EXTINF:-1,Cadaver - Phantom Of The Opera
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/phantom%20of%20the%20opera.sng
+#EXTINF:-1,Cadaver - Revelations (Live)
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/revelations%20%28live%29.sng
+#EXTINF:-1,Cadaver - Sanxion
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/sanxion.sng
+#EXTINF:-1,Cadaver - Tivoli
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/tivoli.sng
+#EXTINF:-1,Cadaver - Virsi 517
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/virsi%20517.sng
+#EXTINF:-1,Yehar - J0king Al0ne
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Yehar/j0king%20al0ne.sng

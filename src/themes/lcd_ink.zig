@@ -3,19 +3,14 @@
 // SPDX-License-Identifier: MIT
 //
 
-const vaxis = @import("vaxis");
-
 const Colors = @import("../theme.zig").Colors;
 const Theme = @import("../theme.zig").Theme;
 const Typography = @import("../theme.zig").Typography;
 const VuStop = @import("../theme.zig").VuStop;
+const rgb = @import("../theme.zig").rgb;
 
 pub const display_name = "LCD Ink";
 pub const description = "Dark ink on a green-grey LCD backplane.";
-
-fn rgb(r: u8, g: u8, b: u8) vaxis.Color {
-    return .{ .rgb = .{ r, g, b } };
-}
 
 const canvas = rgb(0xA8, 0xB0, 0x9A);
 const ink = rgb(0x14, 0x1A, 0x12);

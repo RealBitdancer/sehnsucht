@@ -28,7 +28,7 @@ pub fn enableNew(chip: format.Chip) void {
 
 pub fn withStereoC0(reg: u16, val: u8) u8 {
     const low = reg & 0xff;
-    if (low >= 0xc0 and low <= 0xc8) return val | 0x30;
+    if (low >= 0xc0 and low <= 0xca) return val | 0x30;
     return val;
 }
 
@@ -63,9 +63,12 @@ test "writeOpl2 traces the second chip's timer registers instead of writing them
     for ([_]u16{ 0x102, 0x104, 0x105 }) |reg| try std.testing.expect(rec.traced[reg] and !rec.written[reg]);
 }
 
-test "withStereoC0 sets speaker bits only on feedback registers" {
+test "withStereoC0 sets speaker bits on channel registers and their aliases" {
     try std.testing.expectEqual(@as(u8, 0x31), withStereoC0(0xc0, 0x01));
     try std.testing.expectEqual(@as(u8, 0x3e), withStereoC0(0x1c8, 0x0e));
+    try std.testing.expectEqual(@as(u8, 0x31), withStereoC0(0xc9, 0x01));
+    try std.testing.expectEqual(@as(u8, 0x30), withStereoC0(0x1ca, 0x00));
+    try std.testing.expectEqual(@as(u8, 0x01), withStereoC0(0xcc, 0x01));
     try std.testing.expectEqual(@as(u8, 0x20), withStereoC0(0xb0, 0x20));
     try std.testing.expectEqual(@as(u8, 0x01), withStereoC0(0x105, 0x01));
 }

@@ -10,16 +10,17 @@ do not import format implementations.
 
 | Visualizer | Required view | Optional views | Registered formats |
 |------------|---------------|----------------|--------------------|
-| Tracker | Pattern | Order, instruments | HSC/HSP, RAD, A2M/A2T, LDS/LD0, XSM |
-| Sequence | Sequence | Instruments | ADL, BAM, CMF, JBM, KSM, LAA, Lucasfilm AD, MusicV, ROL, SCI0, XMI |
-| Stream | None | Dump, instruments | AudioT, DRO, GOT, IMF/WLF/ADLIB, RAW/RAC, SNGPlay, VGM/VGZ |
+| Tracker | Pattern | Order, instruments | HSC/HSP, RAD, A2M/A2T, LDS/LD0, XSM, AMD/XMS, SA2/SAT, MAD, DFM, MTR, DTM, CFF, FMC, AdTrack, MTK, BMF, S3M, FMK, DMO, PIS, MKJ |
+| Sequence | Sequence | Instruments | ADL, BAM, CMF, D00, JBM, KSM, LAA, Lucasfilm AD, MUS/MDY/IMS, MusicV, ROL, SCI0, XMI, HERAD, SOP |
+| Stream | None | Dump, instruments | AudioT, DRO, GOT, IMF/WLF/ADLIB, RAW/RAC, SNGPlay, U6M, VGM/VGZ |
 
-These are twenty-three format modules. Aliases and wrappers share their parent
+These are forty-four format modules. Aliases and wrappers share their parent
 module's view. The [format inventory](retromusic-formats.md) records proposed
 mappings for formats that have not been implemented.
 
 `ViewCaps` describes pattern, order, instrument, sequence, and dump views.
-`Format.view_caps` is the compile-time declaration. `SourceViews.caps()`
+`ViewCaps.forSource` derives `Format.view_caps` from the public view
+methods at compile time. `SourceViews.caps()`
 describes the loaded source. A missing required view fails loading with
 `MissingVisualizerData`.
 
@@ -30,17 +31,20 @@ immutable patterns, events, instruments, and bytecode. Callbacks may return
 values or fill a caller-owned scratch buffer. They must not read playback
 state that the audio thread changes.
 
-The audio callback publishes pointer-free playheads, channel state, sequence
-voices, per-channel pattern cursors, and chip state through `Bridge`. Each
-seqlock stores both its sequence counter and payload bytes atomically. A reader
-accepts a snapshot only when the counter remains unchanged and even. Reads
-have bounded retries. An atomic counter around ordinary mutable bytes would
-still leave a data race.
+The audio callback calls `MusicSource.snapshot()` once per output buffer.
+It publishes the playhead, channels, sequence voices, pattern cursors and
+PCM state through `Bridge`. When a bank disappears the callback clears it
+once. It skips the bank while it remains absent.
 
-The callback publishes source snapshots once per output buffer. Missing
-optional snapshots are cleared. `DrawContext` borrows those snapshots and
-static views for one draw call. Temporary display data belongs in `ctx.arena`.
-Nothing allocated there may survive the frame.
+Each snapshot has three slots. The audio thread owns one, the UI owns
+one and an atomic index holds the third. The writer exchanges its
+completed slot for the pending slot. The reader exchanges its own slot
+for the latest completed slot. Neither thread reads a slot that the
+other can write. A slow reader can skip updates. This arrangement needs
+one writer and one reader. The loader writes only with audio stopped.
+
+`DrawContext` borrows the snapshots and static views for one draw call.
+Temporary display data belongs in `ctx.arena` and expires with the frame.
 
 Per-song navigation lives in `viz.Navigation`, which `DrawContext.nav` points
 to. It holds channel paging, instrument selection, and every scroll offset.
@@ -49,9 +53,11 @@ default value. An optional scroll offset is `null` while the view follows
 playback. Any explicit position, including zero, pins the view. Home returns
 to following.
 
-Text in views and `TrackInfo` should be UTF-8. A2M, CMF, IMF, KSM, RAD, and
-ROL transcode their CP437 text with `src/cp437.zig`. `paint` still accepts
-invalid bytes and draws each as U+FFFD. Measuring them directly with
+Text in views and `TrackInfo` should be UTF-8. A2M, AMD, CMF, D00, IMF, KSM,
+MUS, RAD, ROL, SA2, MAD, DFM, MTR, DTM, CFF, FMC, FMK, MTK, BMF, S3M, and SOP
+transcode their CP437 text with `src/cp437.zig`. IMPlay
+titles are Johab, which `src/formats/mus.zig` decodes itself. `paint` still
+accepts invalid bytes and draws each as U+FFFD. Measuring them directly with
 `Window.gwidth` can overflow inside libvaxis, so visualizers measure source
 text with `paint.textWidth`.
 
@@ -64,10 +70,14 @@ instrument. A channel without one publishes `view.instrument_none`.
 columns, optional riffs, and rate text. It also names the F-number of each
 semitone in its tuning (`fnum_notes`) and how far its block numbers sit from
 the shown octave (`fnum_octave_offset`), so channel heads name sounding voices
-the way the grid does. A2M and LDS put C at F-number 343. HSC, RAD, and XSM
-keep the default table with C at 363. `OrderView` supports shared pattern
-indices, per-channel pointers, and per-channel pattern indices.
+the way the grid does. A2M, LDS, PIS and MKJ put C at F-number 343. FMK uses
+345. AMD, SA2, MAD, DFM, MTR, FMC and AdTrack use 340. DTM, CFF, HSC, MTK,
+RAD and XSM keep the default table with C at 363. BMF selects a table
+by version. S3M and DMO derive their table from the default C4 sample rate.
+`OrderView` supports shared pattern indices, per-channel pointers, and
+per-channel pattern indices.
 `PatternCursorBank` can supply an independent cursor for every logical channel.
+MKJ uses one cursor per column because its channels have separate delays.
 
 The pane shows patterns, instruments, orders, and a hardware spectrum. Macro,
 live-state, and riff regions appear when the source supplies them. The macro
@@ -77,11 +87,15 @@ instrument bank supports two-operator and four-operator OPL patches, MIDI
 programs, and samples. Macro headers and steps remain inspectable.
 
 Pattern channel count and hardware voice count are separate. RAD 2 has nine
-pattern channels but can use eighteen physical OPL3 voices. A2M supports up
-to twenty pattern channels. `channelInfo` supplies the physical `opl_voice`
+pattern channels but can use eighteen physical OPL3 voices. A2M and FMK
+support up to twenty pattern channels. `channelInfo` supplies the physical `opl_voice`
 mapping, names, and channel roles. Without it, the mapping is by index.
 Four-operator patches retain all four operators and their algorithm. Gauge
 labels follow the patch's operator order, including RAD's carrier-first layout.
+
+The live panel shows carrier volume in hexadecimal. `ChannelState.vol_car`
+and `vol_mod` run from `00` (silent) to `3F` (full volume). A decoder that
+stores OPL attenuation subtracts it from 63 before publishing the value.
 
 Effect meanings belong to the decoder. HSC jump markers and A2M order markers
 must not acquire meaning from a visualizer's format-name check. An order
@@ -125,18 +139,21 @@ fit in a strip.
 
 | Kind | Presentation | Current users |
 |------|--------------|---------------|
-| `linear_midi` | Events in a tick window | CMF, KSM, LAA, Lucasfilm AD, ROL, SCI0, XMI |
+| `linear_midi` | Events in a tick window | CMF, KSM, LAA, Lucasfilm AD, MUS, ROL, SCI0, XMI, HERAD, SOP |
 | `voice_programs` | Independent bytecode windows | Westwood ADL |
-| `event_stream` | Indexed command list with offsets | BAM, JBM, MusicV |
+| `event_stream` | Indexed command list with offsets | BAM, D00, JBM, MusicV |
 
-`eventsInRange` uses an inclusive start and exclusive end. Instrument indices
+`SequenceView.readTicks` includes the first tick and excludes the end tick.
+It searches the ordered event list or calls the decoder's `eventsInRange`
+method. It reports the full count even when the buffer fills. Instrument indices
 must agree between events, live voices, and bank lookups. Same-tick events are
 preserved, including a program change followed by a note. Chords show a note
 count rather than silently losing all but one note.
 
 `SequenceView.position_unit` describes the playhead. BAM uses `event_index`.
-JBM and MusicV use ticks and supply `eventAt` in stable tick order. The pane
-finds the last event at or before the playhead and highlights its tick group.
+D00, JBM, and MusicV use ticks and supply `eventAt` in stable tick order. The
+pane finds the last event at or before the playhead and highlights its tick
+group.
 Elapsed ticks are not array indices.
 
 Voice programs publish their live program counter through a snapshot.
@@ -168,9 +185,9 @@ target, and repeat count. ADL branch cells print the four-digit destination
 offset, and the inspector names it as an offset rather than a label. ADL exposes wait duration, tempo, priority, call
 depth, and active effects when space permits.
 
-An event stream (BAM, JBM, MusicV) draws a piano roll in each voice row when
-the row has at least 16 free columns after its meter. Each column covers 40
-ms, so the window grows with the pane, and a scale above the rows shows its
+An event stream (BAM, D00, JBM, MusicV) draws a piano roll in each voice row
+when the row has at least 16 free columns after its meter. Each column covers
+40 ms, so the window grows with the pane, and a scale above the rows shows its
 span and the playhead. The roll reads events in score ticks: `duration_note`
 spans its duration, `note_on` lasts until that voice's next note or
 `note_off`, and a note already sounding is found by reading one window back.
@@ -203,7 +220,8 @@ writes. Narrow windows use a note strip, then the analyzer alone. Stereo
 meters and RMS history remain below the panels.
 
 `DumpView` supplies chip class, clocks, loop position, write count, and timing
-metadata. A write count counts register writes. It excludes delays, bank
+metadata. Ultima VI supplies the loop position in unpacked bytes and
+a rate of 60 Hz. A write count counts register writes. It excludes delays, bank
 selection commands, and end records. Dual-OPL2 captures use both hardware
 banks. A native OPL3 capture retains its recorded mode and panning.
 Dual OPL3 uses two independent chips and 36 snapshot entries. The rack labels
@@ -229,12 +247,19 @@ Inspect retains the full register values and sample addresses.
 
 ## Meters and loading
 
-OPL meters measure actual output operators. A four-operator primary uses its
-paired output channel and panning. Both physical halves show that voice's
-output level. Key-off removes the strike boost while leaving the release
-visible. Meters follow the stored speaker bits and pairing, which NEW does not
-reset.
-PCM analysis and output meters are measured before volume and mute.
+The OPL meter uses the highest envelope level among a voice's output
+operators. It skips any operator whose channel has both speakers off.
+Key-off ends the strike boost, but the meter still shows the release.
+
+For a four-operator voice, Opal lists the output operators of both channels
+on the second channel. Each operator uses its own channel's speaker bits.
+Muting one channel can therefore leave the other audible. The stream view
+shows one level for the pair and a separate pan for each channel.
+
+The mixer measures PCM and output levels before volume and mute. It
+calculates the spectrum coefficients when the sample rate changes.
+Rendering and seeking use the same decoder step and song boundary logic.
+Each has its own limit on consecutive steps that produce no frames.
 
 Starting a load stops audio and clears live snapshots, register history, PCM
 analysis, and held meters. The active visualizer remains selected and dimmed.
@@ -259,10 +284,11 @@ I opens a centered, bordered popup over a dimmed pane. It exposes available
 metadata, instruments, macros, pattern cells, channels, events, branches,
 orders, and chip state. Its event cursor is 32-bit. Long lines can be panned
 to the widest line on the page and no further, and bytecode can be paged
-without truncating the program. The chip section names the chip from
-`DumpView.chip`, or from `TrackInfo.opl3` without a dump, and reports the NEW
-bit separately. Loaders set NEW on OPL2 captures for dual-OPL2 playback, so
-NEW alone does not identify the chip. Each macro table is listed up to its
+without truncating the program. `TrackInfo.chip` supplies the hardware
+type and the number of voices. `TrackInfo.system` holds display text such
+as a game's platform. The inspector reports the NEW bit separately.
+Loaders set NEW on OPL2 captures for dual-OPL2 playback, so NEW alone
+does not identify the chip. Each macro table is listed up to its
 own length.
 
 The inspector reads static views and snapshots. An explicit branch selection
@@ -283,8 +309,7 @@ Each frame clears old hit areas. Mouse-generated keys pass through the same
 transport handlers as keyboard input. The inspector captures mouse input
 while open. See [Controls and playlist modes](hotkeys-and-playlist-modes.md).
 
-The interfaces can represent mixed PCM, four-operator patches, independent
-channel streams, and explicit branches. Those capabilities do not implement
-an absent decoder. S3M, EdLib, SOP, HERAD, and the other unimplemented families
-still need parsing, playback, and format-specific validation. Known limits of
-existing decoders remain in the [format guides](formats/README.md).
+BMF uses one pattern cursor per channel. S3M and SOP mix PCM with FM,
+and SOP can pair two OPL3 channels for a four-operator voice. HERAD shows
+its timed events in the sequence view. The [format guides](formats/README.md)
+describe the limits of each decoder.

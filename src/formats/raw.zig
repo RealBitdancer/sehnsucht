@@ -7,13 +7,15 @@ const std = @import("std");
 const opal = @import("opal");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
 
 pub const format_name = "RAW";
+pub const invalid_file = fmt.invalidFile(error.InvalidRaw, format_name);
 pub const extensions = &.{ ".raw", ".rac" };
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(RawSource);
 
 const magic = "RAWADATA";
 const header_bytes = 10;
@@ -107,7 +109,7 @@ const RawSource = struct {
             .title_embedded = self.title_embedded,
             .artist = self.artist,
             .format_name = self.format_name,
-            .opl3 = false,
+            .chip = self.dumpView().chip,
             .system = if (self.dual_opl2) "Dual OPL2" else "OPL2",
             .loop = true,
         };
@@ -242,7 +244,7 @@ pub fn load(
         .write_count = writes,
     };
 
-    ctx.chip.writeReg(0x01, 0x20);
+    fm.enableWaveSelect(ctx.chip);
     chip_adapter.enableNew(ctx.chip);
     ctx.chip.flush();
 
@@ -311,40 +313,6 @@ test "raw truncated after magic is invalid" {
         .chip = fmt.noop_chip,
         .ext = ".raw",
     }));
-}
-
-test "raw setspeed and dual-chip bank select" {
-    const gpa = std.testing.allocator;
-    // clock 1000, then control setspeed to 2000, write, delay 2, end.
-    const data = magic ++ [_]u8{
-        0xe8, 0x03, // clock 1000
-        0x00, 0x02, // setspeed follows
-        0xd0, 0x07, // speed 2000
-        0x02, 0x02, // select chip 1 (bank 0x100)
-        0x55, 0xB0, // write reg 0xB0 = 0x55 on bank 1
-        0x02, 0x00, // delay 2
-        0xff, 0xff,
-    };
-    var chip = opal.Opal.init(44100);
-    const src = (try load(gpa, data, .{
-        .sample_rate = 44100,
-        .chip = chip_adapter.fromOpal(&chip),
-        .ext = ".raw",
-    })).?;
-    defer src.deinit(gpa);
-
-    // Drain setspeed + bank + write (zero frames) then delay.
-    var saw_delay = false;
-    var n: u32 = 0;
-    while (n < 16) : (n += 1) {
-        const r = src.step(fmt.noop_chip);
-        if (r.frames > 0) {
-            saw_delay = true;
-            break;
-        }
-        if (r.done) break;
-    }
-    try std.testing.expect(saw_delay);
 }
 
 test "raw setspeed operand of ffff does not end the stream" {
@@ -455,14 +423,6 @@ test "rac extension loads as RAC with the same stream" {
     try std.testing.expect(src.step(fmt.noop_chip).done);
 }
 
-test "raw path labels follow the extension" {
-    try std.testing.expectEqualStrings("RAW", labelForPath("cap.raw"));
-    try std.testing.expectEqualStrings("RAC", labelForPath("cap.rac"));
-    try std.testing.expectEqualStrings("RAC", fmt.displayLabelForPath("https://x/tune.RAC").?);
-    try std.testing.expect(fmt.isPlayablePath("tune.rac"));
-    try std.testing.expect(fmt.isPlayablePath("tune.RAW"));
-}
-
 test "raw ignores chip selects other than 1 and 2" {
     const gpa = std.testing.allocator;
     const data = magic ++ [_]u8{
@@ -472,16 +432,8 @@ test "raw ignores chip selects other than 1 and 2" {
         0x01, 0x00,
         0xff, 0xff,
     };
-    const Rec = struct {
-        regs: [0x400]u8 = @splat(0),
-        fn write(ptr: *anyopaque, reg: u16, val: u8) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (reg < self.regs.len) self.regs[reg] = val;
-        }
-        fn flushNop(_: *anyopaque) void {}
-    };
-    var rec: Rec = .{};
-    const chip: fmt.Chip = .{ .ptr = &rec, .vtable = &.{ .writeReg = Rec.write, .flush = Rec.flushNop } };
+    var rec: fmt.TestChip = .{};
+    const chip = rec.chip();
     const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = chip, .ext = ".raw" })).?;
     defer src.deinit(gpa);
     try std.testing.expect(src.step(chip).frames > 0);

@@ -6,6 +6,10 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 
+pub fn rgb(r: u8, g: u8, b: u8) vaxis.Color {
+    return .{ .rgb = .{ r, g, b } };
+}
+
 pub const VuStop = struct {
     pos: f32,
     rgb: [3]u8,
@@ -64,15 +68,9 @@ pub const TextAttributeOverrides = struct {
 
     fn merge(self: TextAttributeOverrides, base: TextAttributes) TextAttributes {
         var out = base;
-        if (self.bold) |value| out.bold = value;
-        if (self.dim) |value| out.dim = value;
-        if (self.italic) |value| out.italic = value;
-        if (self.blink) |value| out.blink = value;
-        if (self.reverse) |value| out.reverse = value;
-        if (self.invisible) |value| out.invisible = value;
-        if (self.strikethrough) |value| out.strikethrough = value;
-        if (self.underline) |value| out.underline = value;
-        if (self.underline_color) |value| out.underline_color = value;
+        inline for (@typeInfo(TextAttributes).@"struct".field_names) |name| {
+            if (@field(self, name)) |value| @field(out, name) = value;
+        }
         return out;
     }
 };
@@ -594,7 +592,7 @@ pub const default_theme_index: usize = blk: {
 // --- tests -------------------------------------------------------------------
 
 test "TextAttributes maps every terminal text attribute" {
-    const underline_color: vaxis.Color = .{ .rgb = .{ 1, 2, 3 } };
+    const underline_color = rgb(1, 2, 3);
     const style = (TextAttributes{
         .bold = true,
         .dim = true,

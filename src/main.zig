@@ -18,7 +18,6 @@ const default_rate = @import("audioengine.zig").default_rate;
 const Bridge = @import("bridge.zig").Bridge;
 const cli = @import("cli.zig");
 const diag = @import("diag.zig");
-const format = @import("format.zig");
 const Loader = @import("loader.zig").Loader;
 const loaderr = @import("loaderr.zig");
 const Player = @import("player.zig").Player;
@@ -37,10 +36,10 @@ pub fn main(init: std.process.Init) !u8 {
     diag.arm(io);
 
     const parseResult = try cli.parse(gpa, arena, io, try init.minimal.args.toSlice(arena));
-    const args = parseResult.args orelse return parseResult.exitCode;
+    var args = parseResult.args orelse return parseResult.exitCode;
+    defer args.playlist.deinit(gpa);
     const arg_was_playlist = args.was_playlist;
     const browse_dir = args.browse_dir;
-    const entries = args.entries;
 
     zaudio.init(gpa);
     defer zaudio.deinit();
@@ -53,11 +52,7 @@ pub fn main(init: std.process.Init) !u8 {
     defer engine.destroy(gpa);
 
     var player = try Player.init(gpa, io, engine, &bridge, .{
-        .entries = entries,
-        .titles = args.titles,
-        .rates = args.rates,
-        .themes = args.themes,
-        .name = args.list_name,
+        .playlist = &args.playlist,
         .tick_rate_hz = args.options.tick_rate_hz,
         .track_index = args.options.track_index,
     });
@@ -74,19 +69,19 @@ pub fn main(init: std.process.Init) !u8 {
 
     switch (try runUi(init, &bridge, &player, .{
         .browse_dir = browse_dir,
-        .show_playlist = arg_was_playlist or entries.len > 1,
+        .show_playlist = arg_was_playlist or player.multi(),
     })) {
         .no_terminal => {
             cli.printStderr(io, build_options.name ++ ": cannot open the terminal (an interactive terminal is required)\n", .{});
             return 1;
         },
         .startup_failed => |errs| {
-            for (entries, 0..) |entry, i| {
-                if (errs[i]) |err| loaderr.printLoadError(io, entry, err);
+            for (player.playlist.entries, errs) |entry, failure| {
+                if (failure) |err| loaderr.printLoadError(io, entry.path, err);
             }
             if (arg_was_playlist) {
                 cli.printStderr(io, build_options.name ++ ": {s}: no playable entries\n", .{args.paths[0]});
-            } else if (entries.len > 1) {
+            } else if (player.multi()) {
                 cli.printStderr(io, build_options.name ++ ": no playable files\n", .{});
             }
             return 1;
@@ -152,7 +147,7 @@ fn runUi(
         tick_fut.await(io);
     }
 
-    const startup_errors = try init.arena.allocator().alloc(?anyerror, player.entries.len);
+    const startup_errors = try init.arena.allocator().alloc(?anyerror, player.playlist.entries.len);
     @memset(startup_errors, null);
     var loader = Loader{
         .gpa = gpa,
@@ -167,7 +162,7 @@ fn runUi(
         fetch_fut.await(io);
         loader.deinit();
     }
-    if (player.entries.len > 0) {
+    if (player.playlist.entries.len > 0) {
         try loader.request(player, &model, .startup, 0, .next);
     }
 
@@ -196,8 +191,6 @@ fn runUi(
         model.loop_all = player.loop_all;
         model.can_playlist_prev = player.canStep(.prev);
         model.can_playlist_next = player.canStep(.next);
-        model.playlist_count = player.entries.len;
-        model.playlist_unplayable = player.unplayable;
 
         const end_of_pass = player.multi() and !player.isDetached() and !model.can_playlist_next;
         const one_shot_solo = model.has_track and !model.track.loop and (!player.multi() or player.isDetached());
@@ -224,9 +217,10 @@ fn initUiModel(
         .filename = "",
     });
     model.has_track = false;
-    syncPlaylistModel(&model, player);
+    model.playlist = &player.playlist;
+    model.playlist_index = player.index;
     model.browse.io = io;
-    if (player.entries.len == 0) {
+    if (player.playlist.entries.len == 0) {
         model.menu = .browse;
         model.menu_view = .browse;
         if (start.browse_dir) |dir| {
@@ -240,7 +234,7 @@ fn initUiModel(
     } else {
         model.menu = .playlist;
         model.menu_view = .playlist;
-        model.playlist_list.nav.syncTo(player.index, player.entries.len);
+        model.playlist_list.nav.syncTo(player.index, player.playlist.entries.len);
     }
     return model;
 }
@@ -276,7 +270,7 @@ fn applyUiAction(
             const at_songend = player.multi() and !player.isDetached() and
                 !loader.busy() and bridge.loop_count.load(.acquire) > 0;
             if (at_songend) {
-                if (try player.stepOrder(.next)) |next_idx| {
+                if (player.stepOrder(.next)) |next_idx| {
                     try loader.request(player, model, .advance, next_idx, .next);
                 }
             }
@@ -314,7 +308,7 @@ fn applyUiAction(
             if (loader.sameAdvance(dir)) {
                 loader.skipCurrent();
             } else if (player.multi()) {
-                if (try player.stepOrder(dir)) |next_idx| {
+                if (player.stepOrder(dir)) |next_idx| {
                     try loader.request(player, model, .advance, next_idx, dir);
                 }
             }
@@ -343,19 +337,9 @@ fn requestReplay(
         const copy = try gpa.dupe(u8, detached);
         defer gpa.free(copy);
         try loader.requestDetached(player, model, copy);
-    } else if (player.entries.len > 0) {
+    } else if (player.playlist.entries.len > 0) {
         try loader.request(player, model, .replay, player.index, .next);
     }
-}
-
-fn syncPlaylistModel(model: *ui.Model, player: *const Player) void {
-    model.playlist_count = player.entries.len;
-    model.playlist_index = player.index;
-    model.playlist_entries = player.entries;
-    model.playlist_titles = player.titles;
-    model.playlist_name = player.name;
-    model.playlist_played = player.played;
-    model.playlist_unplayable = player.unplayable;
 }
 
 fn openBrowsePlaylist(
@@ -372,37 +356,21 @@ fn openBrowsePlaylist(
         return;
     };
     defer gpa.free(raw);
-    const parsed = playlist.parse(gpa, path, raw) catch |err| {
+    var parsed = playlist.parse(gpa, path, raw) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         model.browse.err_msg = "cannot parse playlist";
         return;
     };
-    defer playlist.free(gpa, parsed);
+    defer parsed.deinit(gpa);
     if (parsed.entries.len == 0) {
         model.browse.err_msg = "playlist has no playable entries";
         return;
     }
-    var keep: ?[]u8 = null;
-    defer if (keep) |k| gpa.free(k);
-    if (player.src != null and player.detached_path == null and player.entries.len > 0) {
-        keep = try gpa.dupe(u8, player.entries[player.index % player.entries.len]);
-    }
-    const fallback_name = try format.dupeDisplayBasename(gpa, path);
-    defer gpa.free(fallback_name);
-    const list_name = parsed.name orelse
-        fallback_name;
-    player.replaceEntries(parsed.entries, parsed.titles, parsed.rates, parsed.themes, list_name) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        model.browse.err_msg = "cannot load playlist";
-        return;
-    };
-    if (keep) |k| {
-        player.detached_path = k;
-        keep = null;
-    }
-    syncPlaylistModel(model, player);
+    try player.replacePlaylist(&parsed);
+    model.playlist_index = player.index;
+    model.playlist_list.pending_jump = null;
     model.playlist_playing = false;
-    model.playlist_list.nav.syncTo(0, player.entries.len);
+    model.playlist_list.nav.syncTo(0, player.playlist.entries.len);
     model.menu_view = .playlist;
     model.menu = .playlist;
     try loader.request(player, model, .jump, 0, .next);
@@ -440,7 +408,7 @@ fn handleKeyPress(bridge: *Bridge, model: *ui.Model, player: *Player, key: vaxis
         action.* = .quit;
         return;
     }
-    if (try handlePlaylistKey(bridge, model, player, key, action)) return;
+    if (handlePlaylistKey(bridge, model, player, key, action)) return;
     if (model.handleKey(key) == .quit) action.* = .quit;
     if (key.codepoint == 'r' or key.codepoint == 'R') persistLiveRate(player, model);
 }
@@ -455,7 +423,7 @@ fn handlePlaylistKey(
     player: *Player,
     key: vaxis.Key,
     action: *Action,
-) !bool {
+) bool {
     if (key.mods.alt or key.mods.ctrl or key.mods.super) return false;
     switch (key.codepoint) {
         '[' => if (action.* == .none) {
@@ -464,7 +432,7 @@ fn handlePlaylistKey(
         ']' => if (action.* == .none) {
             action.* = .next;
         },
-        's', 'S' => try player.toggleShuffle(),
+        's', 'S' => player.toggleShuffle(),
         'l', 'L' => player.toggleLoop(),
         ',' => if (model.track.archive_track_count > 1 and action.* == .none) {
             action.* = .archive_prev;
@@ -478,7 +446,7 @@ fn handlePlaylistKey(
             const halted = model.has_track and
                 bridge.paused.load(.acquire) and bridge.loop_count.load(.acquire) > 0;
             const last_loop_parked = model.track.loop and
-                model.playlist_playing and model.playlist_count > 1 and !model.can_playlist_next;
+                model.playlist_playing and player.multi() and !model.can_playlist_next;
             const parked = halted and (!model.track.loop or last_loop_parked);
             if (!parked) return false;
             if (action.* == .none) action.* = .replay;

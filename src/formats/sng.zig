@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "SNGPlay";
+pub const invalid_file = fmt.invalidFile(error.InvalidSng, format_name);
 pub const extensions = &.{".sng"};
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(SngSource);
 
 const magic = "ObsM";
 const header_bytes = 12;
@@ -159,7 +161,6 @@ const SngSource = struct {
     pub fn info(_: *SngSource) fmt.TrackInfo {
         return .{
             .format_name = format_name,
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
         };
@@ -210,12 +211,16 @@ pub fn load(
         .loop_writes = parsed.loop_writes,
     };
 
-    ctx.chip.writeReg(0x01, 0x20);
+    fm.enableWaveSelect(ctx.chip);
     ctx.chip.flush();
     return fmt.MusicSource.init(src, visualizer_name);
 }
 
 pub const format = fmt.Format.init(@This());
+
+pub fn labelForPath(_: []const u8) []const u8 {
+    return "SNG";
+}
 
 // --- tests -------------------------------------------------------------------
 

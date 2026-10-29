@@ -421,7 +421,7 @@ fn collect(ctx: *viz.DrawContext, section: Section, lines: *Lines) !void {
         },
         .chip => {
             const chip = ctx.bridge.chip.read();
-            const chip_name = common.chipName(ctx.views.dump, ctx.track.opl3);
+            const chip_name = common.chipName(ctx.track.chip);
             const dual_opl2 = if (ctx.views.dump) |dump| dump.chip == .dual_opl2 else false;
             const per_chip: usize = if (dual_opl2) 9 else 18;
             try lines.add("CHIP 1  {s}  NEW {s}", .{ chip_name, onOff(chip.new_bit) });

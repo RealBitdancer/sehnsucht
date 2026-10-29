@@ -11,7 +11,7 @@ const view = @import("../view.zig");
 pub const format_name = "Example";
 pub const extensions = &.{".example"};
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(ExampleSource);
 
 const ExampleSource = struct {
     data: []const u8,

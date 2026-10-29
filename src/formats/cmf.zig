@@ -8,13 +8,15 @@ const opal = @import("opal");
 
 const cp437 = @import("../cp437.zig");
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
 
 pub const format_name = "CMF";
+pub const invalid_file = fmt.invalidFile(error.InvalidCmf, format_name);
 pub const extensions = &.{".cmf"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(CmfSource);
 
 const magic = "CTMF";
 const instrument_bytes = 16;
@@ -37,8 +39,6 @@ const Reg = struct {
     const wave_base: u16 = 0xe0;
     const key_on: u8 = 0x20;
 };
-
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
 
 const op_reg_fields = .{
     .{ Reg.char_base, "char_mult" },
@@ -258,7 +258,7 @@ const CmfSource = struct {
     }
 
     fn writeInstrument(self: *CmfSource, chip: fmt.Chip, chan: u8, ins: Instrument) void {
-        const off = op_offset[chan];
+        const off = fm.operator_offsets[chan];
         inline for (op_reg_fields) |pair| {
             self.write(chip, pair[0] + off, @field(ins.modulator, pair[1]));
             self.write(chip, pair[0] + off + 3, @field(ins.carrier, pair[1]));
@@ -392,7 +392,7 @@ const CmfSource = struct {
             const ins = self.channelInstrument(ch);
             self.programPerc(chip, ch, ins);
             const level = velocityLevel(ins.carrier.scaling, velocity);
-            var lvl_reg = Reg.level_base + op_offset[opl];
+            var lvl_reg = Reg.level_base + fm.operator_offsets[opl];
             if (ch == 11) lvl_reg += 3;
             self.write(chip, lvl_reg, level);
             const freq = self.noteFreq(ch, note);
@@ -428,7 +428,7 @@ const CmfSource = struct {
 
         const ins = self.instrument(self.midi[ch].patch);
         const level = velocityLevel(ins.carrier.scaling, velocity);
-        self.write(chip, Reg.level_base + op_offset[voice] + 3, level);
+        self.write(chip, Reg.level_base + fm.operator_offsets[voice] + 3, level);
         const freq = self.noteFreq(ch, note);
         self.write(chip, Reg.fnum_lo + voice, @truncate(freq.fnum));
         self.write(chip, Reg.key_block + voice, Reg.key_on | @as(u8, @truncate(freq.block << 2)) | @as(u8, @truncate((freq.fnum >> 8) & 3)));
@@ -436,11 +436,11 @@ const CmfSource = struct {
 
     fn programPerc(self: *CmfSource, chip: fmt.Chip, midi_ch: u8, ins: Instrument) void {
         if (midi_ch == 11) return self.writeInstrument(chip, 6, ins);
-        const off: u8 = switch (midi_ch) {
-            12 => op_offset[7] + 3,
-            13 => op_offset[8],
-            14 => op_offset[8] + 3,
-            15 => op_offset[7],
+        const off: u16 = switch (midi_ch) {
+            12 => fm.operator_offsets[7] + 3,
+            13 => fm.operator_offsets[8],
+            14 => fm.operator_offsets[8] + 3,
+            15 => fm.operator_offsets[7],
             else => return,
         };
         inline for (op_reg_fields) |pair| {
@@ -718,7 +718,6 @@ const CmfSource = struct {
             .title_embedded = self.title_embedded,
             .artist = self.artist,
             .format_name = "CMF",
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
         };
@@ -761,26 +760,20 @@ const CmfSource = struct {
     }
 
     pub fn sequenceView(self: *CmfSource) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .linear_midi,
             .track_count = midi_channels,
             .channel_count = midi_channels,
             .tick_rate = self.ticks_per_second,
             .length_ticks = self.length_ticks,
-            .track = cmfTrack,
-            .eventsInRange = cmfEventsInRange,
-            .eventAt = cmfEventAt,
             .event_count = @intCast(self.events.len),
-        };
+        });
     }
 
     pub fn instrumentBank(self: *CmfSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = self.inst_count + @as(u16, if (self.midi_drums) default_drum_patches.len else 0),
-            .get = cmfInstrument,
-        };
+        });
     }
 
     pub fn deinit(self: *CmfSource, gpa: std.mem.Allocator) void {
@@ -791,64 +784,39 @@ const CmfSource = struct {
         if (self.artist) |a| gpa.free(a);
         gpa.destroy(self);
     }
+
+    pub fn trackAt(self: *CmfSource, index: u16) view.SequenceTrack {
+        if (index >= midi_channels) return .{};
+        var used = false;
+        for (self.channels_in_use) |f| {
+            if (f != 0) {
+                used = true;
+                break;
+            }
+        }
+        const drum = index == 9 and self.midi_drums;
+        return .{
+            .channel = @intCast(index),
+            .program = 0,
+            .kind = if (drum) .drum else .melodic,
+            .in_use = if (used) self.channels_in_use[index] != 0 else true,
+        };
+    }
+
+    pub fn eventAt(self: *CmfSource, index: u32) view.SequenceEvent {
+        return if (index < self.events.len) self.events[index] else .{};
+    }
+
+    pub fn instrumentAt(self: *CmfSource, index: u16) view.InstrumentInfo {
+        if (index < self.inst_count) {
+            if (index >= self.instruments.len) return .{};
+            return instrumentInfo(self.instruments[index], "");
+        }
+        const drum = index - self.inst_count;
+        if (!self.midi_drums or drum >= default_drum_patches.len) return .{};
+        return instrumentInfo(Instrument.fromPayload(&default_drum_patches[drum]), drum_names[drum]);
+    }
 };
-
-fn cmfEventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self: *CmfSource = @ptrCast(@alignCast(ptr));
-    return if (index < self.events.len) self.events[index] else .{};
-}
-
-fn cmfTrack(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self: *CmfSource = @ptrCast(@alignCast(ptr));
-    if (index >= midi_channels) return .{};
-    var used = false;
-    for (self.channels_in_use) |f| {
-        if (f != 0) {
-            used = true;
-            break;
-        }
-    }
-    const drum = index == 9 and self.midi_drums;
-    return .{
-        .channel = @intCast(index),
-        .program = 0,
-        .kind = if (drum) .drum else .melodic,
-        .in_use = if (used) self.channels_in_use[index] != 0 else true,
-    };
-}
-
-fn cmfEventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self: *CmfSource = @ptrCast(@alignCast(ptr));
-    const events = self.events;
-    var lo: usize = 0;
-    var hi: usize = events.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (events[mid].tick < tick0) lo = mid + 1 else hi = mid;
-    }
-    var total: u32 = 0;
-    var written: u16 = 0;
-    var i = lo;
-    while (i < events.len and events[i].tick < tick1) : (i += 1) {
-        total += 1;
-        if (written < dest.len) {
-            dest[written] = events[i];
-            written += 1;
-        }
-    }
-    return .{ .written = written, .total_in_range = total };
-}
-
-fn cmfInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *CmfSource = @ptrCast(@alignCast(ptr));
-    if (index < self.inst_count) {
-        if (index >= self.instruments.len) return .{};
-        return instrumentInfo(self.instruments[index], "");
-    }
-    const drum = index - self.inst_count;
-    if (!self.midi_drums or drum >= default_drum_patches.len) return .{};
-    return instrumentInfo(Instrument.fromPayload(&default_drum_patches[drum]), drum_names[drum]);
-}
 
 fn instrumentInfo(ins: Instrument, name: []const u8) view.InstrumentInfo {
     const conn = ins.connection;
@@ -1254,8 +1222,8 @@ test "cmf loads and ends on meta end-of-track" {
     try std.testing.expectEqual(@as(u16, midi_channels), sv.track_count);
     try std.testing.expect(sv.event_count >= 2);
     var dest: [8]view.SequenceEvent = undefined;
-    try std.testing.expectEqual(@as(u16, 0), sv.eventsInRange.?(sv.ctx, 0, 0, &dest).written);
-    const range = sv.eventsInRange.?(sv.ctx, 0, 100, dest[0..]);
+    try std.testing.expectEqual(@as(u16, 0), sv.readTicks(0, 0, &dest).written);
+    const range = sv.readTicks(0, 100, dest[0..]);
     try std.testing.expect(range.written >= 2);
     try std.testing.expectEqual(view.SequenceEventKind.note_on, dest[0].kind);
     try std.testing.expectEqual(@as(u8, 60), dest[0].payload.note.note);
@@ -1537,21 +1505,6 @@ test "cmf loop rewind silences voices and resets channel state" {
 }
 
 test "cmf gm channel-9 bass drum uses the fallback percussion patch" {
-    const Rec = struct {
-        regs: [256]u8 = @splat(0),
-        fn write(ptr: *anyopaque, reg: u16, val: u8) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (reg < 256) self.regs[reg] = val;
-        }
-        fn flush(_: *anyopaque) void {}
-        fn chip(self: *@This()) fmt.Chip {
-            return .{
-                .ptr = self,
-                .vtable = &.{ .writeReg = write, .flush = flush },
-            };
-        }
-    };
-
     const gpa = std.testing.allocator;
     var buf: [128]u8 = undefined;
     const music = [_]u8{
@@ -1559,7 +1512,7 @@ test "cmf gm channel-9 bass drum uses the fallback percussion patch" {
         0x0a, 0xff, 0x2f, 0x00,
     };
     const data = makeMinimalCmf(&buf, &music);
-    var rec = Rec{};
+    var rec = fmt.TestChip{};
     const src = (try load(gpa, data, .{
         .sample_rate = 44100,
         .chip = rec.chip(),

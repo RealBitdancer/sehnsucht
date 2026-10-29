@@ -8,6 +8,43 @@ const fmt = @import("format.zig");
 const view = @import("view.zig");
 
 pub const operator_offsets = [_]u16{ 0, 1, 2, 8, 9, 10, 16, 17, 18 };
+pub const fnum_notes_340 = [_]u16{340} ++ view.standard_fnum_notes[0..11].*;
+pub const fnum_notes_343 = [_]u16{343} ++ view.standard_fnum_notes[0..11].*;
+
+pub fn enableWaveSelect(chip: fmt.Chip) void {
+    chip.writeReg(0x01, 0x20);
+}
+
+pub const SbiPatch = extern struct {
+    characteristic: [2]u8,
+    levels: [2]u8,
+    attack_decay: [2]u8,
+    sustain_release: [2]u8,
+    waveforms: [2]u8,
+    feedback: u8,
+
+    pub fn apply(self: SbiPatch, chip: fmt.Chip, channel: u8) void {
+        const offset = operator_offsets[channel];
+        const regs = [_]u16{ 0x20, 0x40, 0x60, 0x80, 0xe0 };
+        const pairs = [_][2]u8{ self.characteristic, self.levels, self.attack_decay, self.sustain_release, self.waveforms };
+        for (regs, pairs) |reg, pair| {
+            chip.writeReg(reg + offset, pair[0]);
+            chip.writeReg(reg + offset + 3, pair[1]);
+        }
+        chip.writeReg(0xc0 + channel, self.feedback);
+    }
+
+    pub fn oplPatch(self: SbiPatch) view.OplPatch {
+        var out = view.OplPatch{
+            .feedback = @truncate(self.feedback >> 1),
+            .additive = self.feedback & 1 != 0,
+        };
+        for (0..2) |i| {
+            out.ops[i] = fmt.operatorParams(self.characteristic[i], self.levels[i], self.attack_decay[i], self.sustain_release[i], self.waveforms[i]);
+        }
+        return out;
+    }
+};
 
 pub fn channelRegister(channel: u8, base: u16) u16 {
     return base + channel % 9 + @as(u16, channel / 9) * 0x100;
@@ -95,4 +132,21 @@ pub fn bankOperator(bytes: []const u8, wave: u8) view.OperatorParams {
         .ksr = bytes[11] != 0,
         .wave = @truncate(wave),
     };
+}
+
+test "SBI patch feeds the same operators to the chip and instrument view" {
+    const bytes = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 2, 3, 0x1d };
+    const ins = std.mem.bytesToValue(SbiPatch, &bytes);
+    var rec = fmt.TestChip{};
+    enableWaveSelect(rec.chip());
+    ins.apply(rec.chip(), 8);
+    const registers = [_]u16{ 0x32, 0x35, 0x52, 0x55, 0x72, 0x75, 0x92, 0x95, 0xf2, 0xf5, 0xc8 };
+    try std.testing.expectEqual(@as(usize, 12), rec.writes);
+    try std.testing.expectEqual(@as(u8, 0x20), rec.regs[1]);
+    for (registers, bytes) |reg, value| try std.testing.expectEqual(value, rec.regs[reg]);
+    const patch_view = ins.oplPatch();
+    try std.testing.expectEqualDeep(fmt.operatorParams(1, 3, 5, 7, 2), patch_view.ops[0]);
+    try std.testing.expectEqualDeep(fmt.operatorParams(2, 4, 6, 8, 3), patch_view.ops[1]);
+    try std.testing.expectEqual(@as(u3, 6), patch_view.feedback);
+    try std.testing.expect(patch_view.additive);
 }

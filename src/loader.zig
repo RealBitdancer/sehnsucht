@@ -14,6 +14,7 @@ const Player = @import("player.zig").Player;
 const Direction = @import("player.zig").Direction;
 const Loaded = @import("player.zig").Loaded;
 const assembleTrack = @import("player.zig").assembleTrack;
+const playlist = @import("playlist.zig");
 const remote = @import("remote.zig");
 const ui = @import("ui.zig");
 const view = @import("view.zig");
@@ -26,7 +27,7 @@ const view = @import("view.zig");
 fn nextCandidate(
     order: []const usize,
     tried: []const bool,
-    unplayable: []const bool,
+    entries: []const playlist.PlaylistEntry,
     from: usize,
     dir: Direction,
     wrap: bool,
@@ -55,24 +56,19 @@ fn nextCandidate(
             },
         }
         const idx = order[pos];
-        const dead = idx < unplayable.len and unplayable[idx];
-        if (idx < tried.len and !tried[idx] and !dead) return idx;
+        if (idx < tried.len and !tried[idx] and !entries[idx].unplayable) return idx;
     }
     return null;
 }
 
 pub const FetchState = struct {
     req_path: ?[]const u8 = null,
-    req_companions: format.CompanionPaths = .{},
     req_seq: std.atomic.Value(u64) = .init(0),
     abort: std.atomic.Value(bool) = .init(false),
     running: std.atomic.Value(bool) = .init(true),
     wake: std.atomic.Value(u32) = .init(0),
     done_seq: std.atomic.Value(u64) = .init(0),
     result: anyerror![]u8 = error.NoResult,
-    sibling: ?[]u8 = null,
-    sibling2: ?[]u8 = null,
-    sibling_is_alt: bool = false,
     cache: ?*remote.ArchiveCache = null,
     resources: std.ArrayList(format.Resource) = .empty,
 };
@@ -88,7 +84,6 @@ const LoadJob = struct {
     idx: usize,
     seq: u64,
     path: []u8,
-    companions: format.CompanionPaths,
     tried: []bool,
     track_index: u32 = 0,
     skip_n: u32 = 0,
@@ -109,7 +104,7 @@ const VisualSnapshot = struct {
     write_log: [view.write_log_cap]u32,
     write_log_i: u32,
 
-    fn capture(bridge: *const Bridge) VisualSnapshot {
+    fn capture(bridge: *Bridge) VisualSnapshot {
         var write_log: [view.write_log_cap]u32 = undefined;
         for (&write_log, &bridge.write_log) |*slot, *logged| slot.* = logged.load(.acquire);
         return .{
@@ -137,10 +132,7 @@ const VisualSnapshot = struct {
 };
 
 fn freeResources(gpa: std.mem.Allocator, resources: std.ArrayList(format.Resource)) void {
-    for (resources.items) |resource| {
-        gpa.free(resource.name);
-        gpa.free(resource.data);
-    }
+    for (resources.items) |resource| resource.deinit(gpa);
     var owned = resources;
     owned.deinit(gpa);
 }
@@ -180,27 +172,9 @@ pub const Loader = struct {
         }
     }
 
-    // Companions read here stay in `st` even when a later read fails: `poll`
-    // takes and frees them no matter how `result` came out.
     fn fetchEntry(gpa: std.mem.Allocator, io: Io, st: *FetchState) anyerror![]u8 {
         const bytes = try remote.readPathAlloc(gpa, io, st.req_path.?, &st.abort, st.cache);
         errdefer gpa.free(bytes);
-        if (st.req_companions.sibling) |p| {
-            st.sibling = remote.readPathAlloc(gpa, io, p, &st.abort, st.cache) catch |err| blk: {
-                if (err == error.Canceled or err == error.OutOfMemory) return err;
-                const alt = st.req_companions.sibling_alt orelse return err;
-                st.sibling_is_alt = true;
-                break :blk try remote.readPathAlloc(gpa, io, alt, &st.abort, st.cache);
-            };
-        }
-        if (st.req_companions.sibling2) |p| {
-            st.sibling2 = remote.readPathAlloc(gpa, io, p, &st.abort, st.cache) catch |err| blk: {
-                if (err == error.Canceled or err == error.OutOfMemory) return err;
-                // The decoder decides whether a missing second companion is
-                // fatal, so absence travels as null rather than a load error.
-                break :blk null;
-            };
-        }
         const requests = try format.resourceRequests(gpa, st.req_path.?, bytes);
         defer {
             for (requests) |res_request| res_request.deinit(gpa);
@@ -208,24 +182,25 @@ pub const Loader = struct {
         }
         var total: usize = 0;
         for (requests) |res_request| {
-            var resource: ?[]u8 = null;
-            for (res_request.paths) |path| {
-                resource = remote.readPathAlloc(gpa, io, path, &st.abort, st.cache) catch |err| {
+            var last_error: anyerror = error.MissingResource;
+            for (res_request.paths, 0..) |path, candidate| {
+                const data = remote.readPathAlloc(gpa, io, path, &st.abort, st.cache) catch |err| {
                     if (err == error.Canceled or err == error.OutOfMemory) return err;
+                    last_error = err;
                     continue;
                 };
+                errdefer gpa.free(data);
+                total += data.len;
+                if (total > 4 * format.max_input_bytes) return error.ResourceLimit;
+                const name = try gpa.dupe(u8, res_request.name);
+                errdefer gpa.free(name);
+                try st.resources.append(gpa, .{ .name = name, .data = data, .candidate = candidate });
                 break;
+            } else switch (res_request.on_failure) {
+                .missing_resource => return error.MissingResource,
+                .propagate => return last_error,
+                .ignore => {},
             }
-            const data = resource orelse {
-                if (res_request.required) return error.MissingResource;
-                continue;
-            };
-            errdefer gpa.free(data);
-            total += data.len;
-            if (total > 4 * format.max_input_bytes) return error.ResourceLimit;
-            const name = try gpa.dupe(u8, res_request.name);
-            errdefer gpa.free(name);
-            try st.resources.append(gpa, .{ .name = name, .data = data });
         }
         return bytes;
     }
@@ -237,10 +212,6 @@ pub const Loader = struct {
 
     fn publishFetch(self: *Loader, seq: u64, job: *const LoadJob) void {
         self.state.req_path = job.path;
-        self.state.req_companions = job.companions;
-        self.state.sibling = null;
-        self.state.sibling2 = null;
-        self.state.sibling_is_alt = false;
         self.state.req_seq.store(seq, .release);
         self.wakeWorker();
     }
@@ -271,7 +242,7 @@ pub const Loader = struct {
 
     pub fn sameAdvance(self: *const Loader, dir: Direction) bool {
         const job = self.job orelse return false;
-        return job.purpose == .advance and job.dir == dir;
+        return job.on_done != .discard and job.purpose == .advance and job.dir == dir;
     }
 
     pub fn request(
@@ -319,15 +290,12 @@ pub const Loader = struct {
             false;
         const tried = try self.gpa.alloc(bool, 0);
         errdefer self.gpa.free(tried);
-        const companions = try format.resolveCompanions(self.gpa, owned_path);
-        errdefer companions.deinit(self.gpa);
         self.startJob(player, model, .{
             .purpose = .detached,
             .dir = .next,
             .idx = 0,
             .seq = 0,
             .path = owned_path,
-            .companions = companions,
             .tried = tried,
             .track_index = if (same_file) player.track_index else 0,
         });
@@ -369,23 +337,20 @@ pub const Loader = struct {
         idx: usize,
         dir: Direction,
     ) !void {
-        const n = player.entries.len;
+        const n = player.playlist.entries.len;
         if (n == 0 or idx >= n) return self.resumeIntact(player);
         const tried = try self.gpa.alloc(bool, n);
         errdefer self.gpa.free(tried);
         @memset(tried, false);
         tried[idx] = true;
-        const path = try self.gpa.dupe(u8, player.entries[idx]);
+        const path = try self.gpa.dupe(u8, player.playlist.entries[idx].path);
         errdefer self.gpa.free(path);
-        const companions = try format.resolveCompanions(self.gpa, path);
-        errdefer companions.deinit(self.gpa);
         self.startJob(player, model, .{
             .purpose = purpose,
             .dir = dir,
             .idx = idx,
             .seq = 0,
             .path = path,
-            .companions = companions,
             .tried = tried,
             .track_index = switch (purpose) {
                 .advance, .jump => 0,
@@ -416,24 +381,11 @@ pub const Loader = struct {
         if (job.purpose == .detached) {
             player.detached_path = detached_path.*;
             detached_path.* = null;
-        } else {
-            player.index = job.idx;
-            player.clearUnplayable(player.index);
         }
 
         player.bridge.resetTrackState();
         player.engine.source = loaded.src;
         player.src = loaded.src;
-
-        if (job.purpose != .detached) {
-            try player.ensureOrder();
-            player.order_pos = std.mem.findScalar(
-                usize,
-                player.order,
-                player.index,
-            ) orelse player.order_pos;
-            player.markPlayed(player.index);
-        }
 
         try model.setTrack(.{
             .info = loaded.track,
@@ -452,10 +404,14 @@ pub const Loader = struct {
         }
 
         const follow = cursorFollowsPlayback(model);
+        player.index = job.idx;
+        const entry = &player.playlist.entries[job.idx];
+        entry.unplayable = false;
+        entry.played = true;
         model.playlist_index = player.index;
         model.playlist_playing = true;
-        if (player.themeForIndex(player.index)) |theme_index| model.theme_index = theme_index;
-        if (follow) model.playlist_list.nav.syncTo(player.index, player.entries.len);
+        if (entry.theme) |theme_index| model.theme_index = theme_index;
+        if (follow) model.playlist_list.nav.syncTo(player.index, player.playlist.entries.len);
         if (job.purpose != .startup) bridge.paused.store(false, .release);
         if (job.purpose == .startup and !self.startup_show_playlist) {
             model.menu_view = .visualize;
@@ -467,19 +423,9 @@ pub const Loader = struct {
         const job = if (self.job) |*j| j else return .none;
         if (self.state.done_seq.load(.acquire) != job.seq) return .none;
         self.state.req_path = null;
-        self.state.req_companions = .{};
         self.state.abort.store(false, .release);
         const res = self.state.result;
         self.state.result = error.NoResult;
-        const sibling = self.state.sibling;
-        self.state.sibling = null;
-        defer if (sibling) |s| self.gpa.free(s);
-        const sibling2 = self.state.sibling2;
-        self.state.sibling2 = null;
-        defer if (sibling2) |s| self.gpa.free(s);
-        const sibling_is_alt = self.state.sibling_is_alt;
-        self.state.sibling_is_alt = false;
-
         const resources = self.state.resources;
         self.state.resources = .empty;
         defer freeResources(self.gpa, resources);
@@ -528,7 +474,7 @@ pub const Loader = struct {
                 player.engine,
                 job.path,
                 bytes,
-                .{ .sibling = sibling, .sibling2 = sibling2, .sibling_is_alt = sibling_is_alt, .resources = resources.items },
+                resources.items,
                 if (job.purpose == .detached)
                     (if (player.live_rate_hz != 0) player.live_rate_hz else player.tick_rate_hz)
                 else
@@ -556,7 +502,7 @@ pub const Loader = struct {
                 job.model_detached = true;
                 return self.advance(bridge, model, player, err);
             };
-            try player.keepInput(job.path, bytes, .{ .sibling = sibling, .sibling2 = sibling2, .sibling_is_alt = sibling_is_alt, .resources = resources.items });
+            try player.keepInput(job.path, bytes, resources.items);
             self.finish(model);
             return .none;
         } else |err| {
@@ -578,16 +524,16 @@ pub const Loader = struct {
         if (err) |e| {
             // A detached job's idx addresses nothing: marking would condemn
             // whichever playlist entry happens to sit at index 0.
-            if (job.purpose != .detached) player.markUnplayable(job.idx);
+            if (job.purpose != .detached) player.playlist.entries[job.idx].unplayable = true;
             if (job.purpose == .startup and job.idx < self.startup_errors.len) {
                 self.startup_errors[job.idx] = e;
             }
             model.noticeSkip(job.path, loaderr.loadErrorLabel(e));
         }
-        const n = player.entries.len;
+        const n = player.playlist.entries.len;
         if (n > 0) {
             const wrap = job.purpose == .startup or player.loop_all;
-            if (nextCandidate(player.order, job.tried, player.unplayable, job.idx, job.dir, wrap)) |ni| {
+            if (nextCandidate(player.order, job.tried, player.playlist.entries, job.idx, job.dir, wrap)) |ni| {
                 return self.retarget(player, job, ni);
             }
         }
@@ -607,7 +553,7 @@ pub const Loader = struct {
         var left = skips;
         var dest: ?usize = null;
         while (left > 0) : (left -= 1) {
-            dest = nextCandidate(player.order, job.tried, player.unplayable, from, job.dir, wrap);
+            dest = nextCandidate(player.order, job.tried, player.playlist.entries, from, job.dir, wrap);
             from = dest orelse return self.exhaust(bridge, model, player);
             if (from < job.tried.len) job.tried[from] = true;
         }
@@ -615,14 +561,10 @@ pub const Loader = struct {
     }
 
     fn retarget(self: *Loader, player: *Player, job: *LoadJob, ni: usize) !PollResult {
-        const new_path = try self.gpa.dupe(u8, player.entries[ni]);
+        const new_path = try self.gpa.dupe(u8, player.playlist.entries[ni].path);
         errdefer self.gpa.free(new_path);
-        const new_companions = try format.resolveCompanions(self.gpa, new_path);
-        errdefer new_companions.deinit(self.gpa);
         self.gpa.free(job.path);
         job.path = new_path;
-        job.companions.deinit(self.gpa);
-        job.companions = new_companions;
         job.tried[ni] = true;
         job.idx = ni;
         job.track_index = 0;
@@ -639,7 +581,7 @@ pub const Loader = struct {
         self.finish(model);
         if (was_startup and player.src == null) return .startup_failed;
         if (intact) {
-            if (job.purpose == .advance and !bridge.paused.load(.acquire) and !player.engine.park_after_wait) {
+            if (job.purpose == .advance and !bridge.paused.load(.acquire) and player.engine.boundary != .park) {
                 bridge.loop_count.store(0, .release);
             }
             try self.resumeIntact(player);
@@ -665,7 +607,6 @@ pub const Loader = struct {
 
     fn freeJobFields(self: *Loader, job: *LoadJob) void {
         self.gpa.free(job.path);
-        job.companions.deinit(self.gpa);
         self.gpa.free(job.tried);
     }
 
@@ -675,8 +616,6 @@ pub const Loader = struct {
         if (self.job) |*job| {
             if (self.state.done_seq.load(.acquire) == job.seq) {
                 if (self.state.result) |bytes| self.gpa.free(bytes) else |_| {}
-                if (self.state.sibling) |s| self.gpa.free(s);
-                if (self.state.sibling2) |s| self.gpa.free(s);
                 freeResources(self.gpa, self.state.resources);
                 self.state.resources = .empty;
             }
@@ -695,16 +634,10 @@ fn parkIdle(bridge: *Bridge, model: *ui.Model, player: *Player) void {
     bridge.resetTrackState();
     bridge.paused.store(false, .release);
     const follow = cursorFollowsPlayback(model);
-    model.playlist_count = player.entries.len;
     model.playlist_index = player.index;
-    model.playlist_entries = player.entries;
-    model.playlist_titles = player.titles;
-    model.playlist_name = player.name;
-    model.playlist_played = player.played;
-    model.playlist_unplayable = player.unplayable;
     model.playlist_playing = false;
     model.clearTrack();
-    if (follow) model.playlist_list.nav.syncTo(player.index, player.entries.len);
+    if (follow) model.playlist_list.nav.syncTo(player.index, player.playlist.entries.len);
 }
 
 // --- tests -------------------------------------------------------------------
@@ -736,6 +669,48 @@ test "named resources try alternate paths and survive through decoder loading" {
     try std.testing.expect(src.step(format.noop_chip).done);
 }
 
+test "AudioT tries compressed data only when raw data is missing and keeps the choice for seek" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    const path = try gpa.print(".zig-cache/tmp/{s}/AUDIOHED.CK4", .{dir.sub_path});
+    defer gpa.free(path);
+    const hed = [_]u8{ 0, 0, 0, 0, 0xf4, 1, 0, 0 };
+    var audio: [500]u8 = @splat(0);
+    audio[4..8].* = .{ 0xb0, 0x31, 1, 0 };
+    try dir.dir.writeFile(io, .{ .sub_path = "AUDIOHED.CK4", .data = &hed });
+    var state = FetchState{ .req_path = path };
+    defer freeResources(gpa, state.resources);
+    try std.testing.expectError(error.FileNotFound, Loader.fetchEntry(gpa, io, &state));
+
+    try dir.dir.writeFile(io, .{ .sub_path = "AUDIO.CK4", .data = &audio });
+    const bytes = try Loader.fetchEntry(gpa, io, &state);
+    defer gpa.free(bytes);
+    const input = try @import("player.zig").TrackInput.init(gpa, path, bytes, state.resources.items);
+    defer input.deinit(gpa);
+    freeResources(gpa, state.resources);
+    state.resources = .empty;
+    try std.testing.expectEqual(1, input.resources[0].candidate);
+    try std.testing.expectError(error.AudioTNeedsDict, format.load(gpa, input.path, input.bytes, .{
+        .sample_rate = 44100,
+        .chip = format.noop_chip,
+        .resources = input.resources,
+    }));
+
+    try dir.dir.writeFile(io, .{ .sub_path = "AUDIOT.CK4", .data = &audio });
+    const raw = try Loader.fetchEntry(gpa, io, &state);
+    defer gpa.free(raw);
+    try std.testing.expectEqual(0, state.resources.items[0].candidate);
+    const src = (try format.load(gpa, path, raw, .{
+        .sample_rate = 44100,
+        .chip = format.noop_chip,
+        .resources = state.resources.items,
+    })).?;
+    defer src.deinit(gpa);
+    try std.testing.expectEqual(1, src.info().archive_track_count);
+}
+
 test "cursor follows playback only while it sits on the playing row" {
     var br = Bridge{};
     const track = format.TrackInfo{ .format_name = "IMF", .visualizer = "stream" };
@@ -757,20 +732,25 @@ test "cursor follows playback only while it sits on the playing row" {
 
 test "nextCandidate follows the play order and skips tried and dead entries" {
     const tried = [_]bool{ true, false, true, false };
-    const dead = [_]bool{ false, false, false, true };
+    const entries = [_]playlist.PlaylistEntry{
+        .{ .path = "a.hsc" },
+        .{ .path = "b.hsc" },
+        .{ .path = "c.hsc" },
+        .{ .path = "d.hsc", .unplayable = true },
+    };
     const identity = [_]usize{ 0, 1, 2, 3 };
-    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &dead, 0, .next, true));
-    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &dead, 2, .next, true));
-    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &dead, 2, .prev, true));
-    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &tried, &dead, 2, .next, false));
-    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &tried, &dead, 0, .prev, false));
+    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &entries, 0, .next, true));
+    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &entries, 2, .next, true));
+    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&identity, &tried, &entries, 2, .prev, true));
+    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &tried, &entries, 2, .next, false));
+    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &tried, &entries, 0, .prev, false));
     // Shuffled order 2, 3, 1, 0: after 2 comes 3 (dead), then 1.
     const shuffled = [_]usize{ 2, 3, 1, 0 };
-    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&shuffled, &tried, &dead, 2, .next, true));
-    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&shuffled, &tried, &dead, 0, .prev, true));
+    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&shuffled, &tried, &entries, 2, .next, true));
+    try std.testing.expectEqual(@as(?usize, 1), nextCandidate(&shuffled, &tried, &entries, 0, .prev, true));
     const all_tried = [_]bool{ true, true, true, false };
-    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &all_tried, &dead, 1, .next, true));
-    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&.{}, &tried, &dead, 1, .next, true));
+    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&identity, &all_tried, &entries, 1, .next, true));
+    try std.testing.expectEqual(@as(?usize, null), nextCandidate(&.{}, &tried, &entries, 1, .next, true));
 }
 
 const LoaderHarness = struct {
@@ -787,13 +767,17 @@ const LoaderHarness = struct {
             .device = undefined,
             .chip = undefined,
         };
+        var list = try playlist.Playlist.fromPaths(std.testing.allocator, entries);
+        defer list.deinit(std.testing.allocator);
         self.player = try Player.init(std.testing.allocator, io, &self.engine, &self.bridge, .{
-            .entries = entries,
+            .playlist = &list,
         });
+        errdefer self.player.deinit();
         self.model = try ui.Model.init(std.testing.allocator, &self.bridge, .{
             .info = .{ .format_name = "-", .visualizer = "stream" },
             .filename = "",
         });
+        self.model.playlist = &self.player.playlist;
     }
 
     fn deinit(self: *LoaderHarness) void {
@@ -937,7 +921,7 @@ test "a failed skip from a paused track puts its snapshots and register history 
     try std.testing.expectEqual(@as(u32, 0x31b0), h.bridge.write_log[3].load(.acquire));
 
     h.engine.started = false;
-    h.player.clearUnplayable(1);
+    h.player.playlist.entries[1].unplayable = false;
     h.bridge.playhead.write(.{ .order = 6, .row = 12, .flags = .{ .has_order = true, .has_row = true } });
     try loader.request(&h.player, &h.model, .advance, 1, .next);
     try loader.request(&h.player, &h.model, .jump, 1, .next);
@@ -992,7 +976,7 @@ test "a failed advance from a playing track clears its song end but keeps a park
     try std.testing.expectEqual(@as(u32, 0), h.bridge.loop_count.load(.acquire));
 
     h.engine.started = false;
-    h.player.clearUnplayable(1);
+    h.player.playlist.entries[1].unplayable = false;
     h.bridge.loop_count.store(1, .release);
     h.bridge.paused.store(true, .release);
     try loader.request(&h.player, &h.model, .advance, 1, .next);
@@ -1030,7 +1014,7 @@ test "Loader scans every entry then reports startup failure when all fetches fai
     try std.testing.expect(!loader.busy());
     try std.testing.expect(!h.model.loading);
     for (0..entries.len) |i| {
-        try std.testing.expect(h.player.unplayable[i]);
+        try std.testing.expect(h.player.playlist.entries[i].unplayable);
         try std.testing.expectEqual(@as(?anyerror, error.HttpRequestFailed), startup_errors[i]);
     }
 }
@@ -1173,10 +1157,10 @@ test "Loader keeps the R rate when every substitute fails and the old track resu
         _ = try loader.poll(&h.bridge, &h.model, &h.player);
     }
     try std.testing.expect(!loader.busy());
-    try std.testing.expect(h.player.unplayable[1] and h.player.unplayable[2]);
+    try std.testing.expect(h.player.playlist.entries[1].unplayable and h.player.playlist.entries[2].unplayable);
     try std.testing.expectEqual(@as(u32, 700), h.player.live_rate_hz);
 
-    h.player.clearUnplayable(1);
+    h.player.playlist.entries[1].unplayable = false;
     try loader.request(&h.player, &h.model, .replay, 0, .next);
     completeFetch(&loader, error.HttpRequestFailed);
     _ = try loader.poll(&h.bridge, &h.model, &h.player);
@@ -1223,6 +1207,44 @@ test "a detached load of another file drops the R rate once its fetch succeeds" 
     try std.testing.expectEqual(@as(u32, 0), h.player.live_rate_hz);
 }
 
+test "switching playlists while an advance is pending keeps the playing file detached" {
+    const gpa = std.testing.allocator;
+    var h: LoaderHarness = .{};
+    try h.init(std.testing.io, &.{ "first.imf", "playing.imf", "pending.imf" });
+    defer h.deinit();
+    var loader = Loader{ .gpa = gpa, .io = std.testing.io };
+    defer loader.deinit();
+    const imf = [_]u8{ 0x20, 0x01, 0x10, 0x00, 0x40, 0x10, 0x10, 0x00 };
+
+    try loader.request(&h.player, &h.model, .jump, 1, .next);
+    h.engine.started = true;
+    completeFetch(&loader, try gpa.dupe(u8, &imf));
+    _ = try loader.poll(&h.bridge, &h.model, &h.player);
+    try std.testing.expect(h.model.playlist.entries[1].played);
+    h.engine.started = false;
+    try loader.request(&h.player, &h.model, .advance, 2, .next);
+
+    var list = try playlist.parse(gpa, "other.m3u", "#EXTINF:-1,New\nnew.imf\n");
+    defer list.deinit(gpa);
+    try h.player.replacePlaylist(&list);
+    try loader.request(&h.player, &h.model, .jump, 0, .next);
+    try std.testing.expect(!loader.sameAdvance(.next));
+    try std.testing.expectEqualStrings("pending.imf", loader.job.?.path);
+    try std.testing.expectEqualStrings("New", h.model.playlist.entries[0].title.?);
+    completeFetch(&loader, error.Canceled);
+    _ = try loader.poll(&h.bridge, &h.model, &h.player);
+    try std.testing.expectEqualStrings("new.imf", loader.job.?.path);
+    try std.testing.expect(!h.model.playlist.entries[0].unplayable);
+
+    h.engine.started = true;
+    completeFetch(&loader, error.FileNotFound);
+    _ = try loader.poll(&h.bridge, &h.model, &h.player);
+    try std.testing.expect(!loader.busy());
+    try std.testing.expect(h.model.playlist.entries[0].unplayable);
+    try std.testing.expect(!h.model.playlist.entries[0].played);
+    try std.testing.expectEqualStrings("playing.imf", h.player.detached_path.?);
+}
+
 test "a playlist entry's theme tag applies when the entry loads" {
     var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
     defer threaded.deinit();
@@ -1232,7 +1254,7 @@ test "a playlist entry's theme tag applies when the entry loads" {
     var h: LoaderHarness = .{};
     try h.init(io, &entries);
     defer h.deinit();
-    h.player.themes = &.{ 5, null };
+    h.player.playlist.entries[0].theme = 5;
     h.model.theme_index = 0;
 
     var loader = Loader{ .gpa = std.testing.allocator, .io = io };
@@ -1257,80 +1279,28 @@ test "a playlist entry's theme tag applies when the entry loads" {
     try std.testing.expectEqual(@as(usize, 2), h.model.theme_index);
 }
 
-test "Loader publishes the AudioT companion path with the request" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+test "a failed AudioT load releases fetched resources before the next request" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const io = threaded.io();
-
-    const entries = [_][]const u8{"game/AUDIOHED.WL6"};
     var h: LoaderHarness = .{};
-    try h.init(io, &entries);
+    try h.init(io, &.{"game/AUDIOHED.CK4"});
     defer h.deinit();
 
-    var loader = Loader{ .gpa = std.testing.allocator, .io = io };
+    var loader = Loader{ .gpa = gpa, .io = io };
     defer loader.deinit();
     try loader.request(&h.player, &h.model, .jump, 0, .next);
-    try std.testing.expectEqualStrings("game/AUDIOT.WL6", loader.job.?.companions.sibling.?);
-    try std.testing.expectEqualStrings("game/AUDIOT.WL6", loader.state.req_companions.sibling.?);
-
-    loader.state.sibling = try std.testing.allocator.dupe(u8, "HED");
-    completeFetch(&loader, try std.testing.allocator.dupe(u8, "DATA"));
+    try loader.state.resources.append(gpa, .{
+        .name = try gpa.dupe(u8, "audiot.data"),
+        .data = try gpa.dupe(u8, "AUD"),
+        .candidate = 1,
+    });
+    completeFetch(&loader, try gpa.dupe(u8, "HED"));
     _ = try loader.poll(&h.bridge, &h.model, &h.player);
     try std.testing.expect(!loader.busy());
-    try std.testing.expect(h.player.unplayable[0]);
-}
-
-test "Loader publishes both companions for a compressed AudioT archive" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
-
-    const entries = [_][]const u8{"game/AUDIO.CK4"};
-    var h: LoaderHarness = .{};
-    try h.init(io, &entries);
-    defer h.deinit();
-
-    var loader = Loader{ .gpa = std.testing.allocator, .io = io };
-    defer loader.deinit();
-    try loader.request(&h.player, &h.model, .jump, 0, .next);
-    try std.testing.expectEqualStrings("game/AUDIOHED.CK4", loader.job.?.companions.sibling.?);
-    try std.testing.expect(loader.job.?.companions.sibling_alt == null);
-    try std.testing.expectEqualStrings("game/AUDIODCT.CK4", loader.job.?.companions.sibling2.?);
-    try std.testing.expectEqualStrings("game/AUDIODCT.CK4", loader.state.req_companions.sibling2.?);
-
-    loader.state.sibling = try std.testing.allocator.dupe(u8, "HED");
-    loader.state.sibling2 = try std.testing.allocator.dupe(u8, "DCT");
-    completeFetch(&loader, try std.testing.allocator.dupe(u8, "DATA"));
-    _ = try loader.poll(&h.bridge, &h.model, &h.player);
-    try std.testing.expect(!loader.busy());
-    try std.testing.expect(h.player.unplayable[0]);
-}
-
-test "Loader publishes the alternate companion for an AUDIOHED entry" {
-    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
-
-    const entries = [_][]const u8{"game/AUDIOHED.CK4"};
-    var h: LoaderHarness = .{};
-    try h.init(io, &entries);
-    defer h.deinit();
-
-    var loader = Loader{ .gpa = std.testing.allocator, .io = io };
-    defer loader.deinit();
-    try loader.request(&h.player, &h.model, .jump, 0, .next);
-    try std.testing.expectEqualStrings("game/AUDIOT.CK4", loader.job.?.companions.sibling.?);
-    try std.testing.expectEqualStrings("game/AUDIO.CK4", loader.job.?.companions.sibling_alt.?);
-    try std.testing.expectEqualStrings("game/AUDIODCT.CK4", loader.job.?.companions.sibling2.?);
-    try std.testing.expectEqualStrings("game/AUDIO.CK4", loader.state.req_companions.sibling_alt.?);
-
-    loader.state.sibling = try std.testing.allocator.dupe(u8, "AUD");
-    loader.state.sibling_is_alt = true;
-    completeFetch(&loader, try std.testing.allocator.dupe(u8, "HED"));
-    _ = try loader.poll(&h.bridge, &h.model, &h.player);
-    try std.testing.expect(!loader.busy());
-    try std.testing.expect(!loader.state.sibling_is_alt);
-    try std.testing.expect(h.player.unplayable[0]);
+    try std.testing.expectEqual(0, loader.state.resources.items.len);
+    try std.testing.expect(h.player.playlist.entries[0].unplayable);
 }
 
 test "fetch worker parks on the futex and serves requests" {
@@ -1358,7 +1328,7 @@ test "fetch worker parks on the futex and serves requests" {
         io.sleep(.fromMilliseconds(1), .real) catch break;
     }
     try std.testing.expect(!loader.busy());
-    try std.testing.expect(h.player.unplayable[0]);
+    try std.testing.expect(h.player.playlist.entries[0].unplayable);
 }
 
 test "a failed detached load condemns no playlist entry and scans no substitute" {
@@ -1385,8 +1355,8 @@ test "a failed detached load condemns no playlist entry and scans no substitute"
     // The detached idx addresses nothing, so entry 0 must survive untouched,
     // and the empty `tried` list must stop advance() from trying entry 1.
     try std.testing.expect(!loader.busy());
-    try std.testing.expect(!h.player.unplayable[0]);
-    try std.testing.expect(!h.player.unplayable[1]);
+    try std.testing.expect(!h.player.playlist.entries[0].unplayable);
+    try std.testing.expect(!h.player.playlist.entries[1].unplayable);
     try std.testing.expect(!h.model.loading);
 }
 

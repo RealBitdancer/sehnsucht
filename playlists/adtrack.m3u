@@ -1,0 +1,7 @@
+#EXTM3U
+#PLAYLIST:Adlib Tracker 1.0
+# Remote Adlib Tracker 1.0 song from Modland. The matching .ins instrument
+# file is fetched from the same directory.
+
+#EXTINF:-1,DJ Tj - Song1
+https://modland.com/pub/modules/Ad%20Lib/AdLib%20Tracker/DJ%20Tj/song1.sng

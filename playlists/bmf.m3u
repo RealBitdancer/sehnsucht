@@ -1,0 +1,58 @@
+#EXTM3U
+#PLAYLIST:Easy AdLib
+# Standalone songs from the AdPlug FMPlay archive and BMF songs in XAD files from Modland.
+
+#EXTINF:-1,Electric
+https://adplug.github.io/library/files/FMPlay.zip/ELECTRIC.BMF
+#EXTINF:-1,Ford Knox
+https://adplug.github.io/library/files/FMPlay.zip/BMF/ORIGKNOX.BMF
+#EXTINF:-1,Ford Knox BBStro (XAD)
+https://modland.com/pub/modules/Ad%20Lib/Exotic%20AdLib/The%20Brain/ford%20knox%20bbstro%20tune.xad
+#EXTINF:-1,GamesNet advertro (XAD)
+https://modland.com/pub/modules/Ad%20Lib/Exotic%20AdLib/_unknown/gamesnet%20advertro%20tune.xad
+#EXTINF:-1,Intro 1
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO.BMF
+#EXTINF:-1,Intro 2
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO2.BMF
+#EXTINF:-1,Intro 3
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO3.BMF
+#EXTINF:-1,Intro 4
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO4.BMF
+#EXTINF:-1,Intro 5
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO5.BMF
+#EXTINF:-1,Intro 6
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO6.BMF
+#EXTINF:-1,Intro 7
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO7.BMF
+#EXTINF:-1,Intro 8
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO8.BMF
+#EXTINF:-1,Intro 9
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO9.BMF
+#EXTINF:-1,Intro 10
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO10.BMF
+#EXTINF:-1,Intro 11
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO11.BMF
+#EXTINF:-1,Intro 12
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO12.BMF
+#EXTINF:-1,Intro 13
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO13.BMF
+#EXTINF:-1,Intro 14
+https://adplug.github.io/library/files/FMPlay.zip/BMF/INTRO14.BMF
+#EXTINF:-1,Lars
+https://adplug.github.io/library/files/FMPlay.zip/LARS.BMF
+#EXTINF:-1,Lars (MUS folder)
+https://adplug.github.io/library/files/FMPlay.zip/MUS/LARS.BMF
+#EXTINF:-1,Larsy
+https://adplug.github.io/library/files/FMPlay.zip/LARSY.BMF
+#EXTINF:-1,Odity, Part II (XAD)
+https://modland.com/pub/modules/Ad%20Lib/Exotic%20AdLib/The%20Brain/odity%20-%20part%20ii.xad
+#EXTINF:-1,Peter
+https://adplug.github.io/library/files/FMPlay.zip/MUS/PETER.BMF
+#EXTINF:-1,Piep2
+https://adplug.github.io/library/files/FMPlay.zip/BMF/PIEP2.BMF
+#EXTINF:-1,Piep3
+https://adplug.github.io/library/files/FMPlay.zip/BMF/PIEP3.BMF
+#EXTINF:-1,Pieppiep
+https://adplug.github.io/library/files/FMPlay.zip/BMF/PIEPPIEP.BMF
+#EXTINF:-1,Tca2
+https://adplug.github.io/library/files/FMPlay.zip/BMF/TCA2.BMF

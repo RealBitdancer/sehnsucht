@@ -1,0 +1,57 @@
+#EXTM3U
+#PLAYLIST:Mlat Adlib Tracker
+# Remote MAD set from Modland. Modules from Mlat Adlib Tracker, with nine
+# OPL2 channels, 32 row patterns, and one byte per cell.
+
+#EXTINF:-1,Mem - Aurora
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/aurora.mad
+#EXTINF:-1,Mem - Chopin
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/chopin.mad
+#EXTINF:-1,Mem - Entrtain
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/entrtain.mad
+#EXTINF:-1,Mem - Enya2
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/enya2.mad
+#EXTINF:-1,Mem - Enya3
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/enya3.mad
+#EXTINF:-1,Mem - Firework
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/firework.mad
+#EXTINF:-1,Mem - Jobba2
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/jobba2.mad
+#EXTINF:-1,Mem - Kostky
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/kostky.mad
+#EXTINF:-1,Mem - Ma98
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/ma98.mad
+#EXTINF:-1,Mem - Madplay
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/madplay.mad
+#EXTINF:-1,Mem - Member28
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member28.mad
+#EXTINF:-1,Mem - Member29
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member29.mad
+#EXTINF:-1,Mem - Member32
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member32.mad
+#EXTINF:-1,Mem - Member33
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member33.mad
+#EXTINF:-1,Mem - Member34
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member34.mad
+#EXTINF:-1,Mem - Member43
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member43.mad
+#EXTINF:-1,Mem - Member44
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member44.mad
+#EXTINF:-1,Mem - Member46
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member46.mad
+#EXTINF:-1,Mem - Member49
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member49.mad
+#EXTINF:-1,Mem - Member54
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member54.mad
+#EXTINF:-1,Mem - Member55
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member55.mad
+#EXTINF:-1,Mem - Member59
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/member59.mad
+#EXTINF:-1,Mem - Moonligh
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/moonligh.mad
+#EXTINF:-1,Mem - Popcorn
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/popcorn.mad
+#EXTINF:-1,Mem - Prelude
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/prelude.mad
+#EXTINF:-1,Mem - Toccata
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/toccata.mad

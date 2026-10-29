@@ -1,0 +1,17 @@
+#EXTM3U
+#PLAYLIST:BoomTracker
+# Remote CFF set from Modland. CUD-FM modules from BoomTracker, packed
+# and plain, with nine OPL2 channels.
+
+#EXTINF:-1,Fabe - Raid
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/Fabe/raid.cff
+#EXTINF:-1,Fabe - Sun Dance
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/Fabe/sun%20dance.cff
+#EXTINF:-1,Fabe - Willow
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/Fabe/willow.cff
+#EXTINF:-1,Tyr - Rtb
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/Tyr/rtb.cff
+#EXTINF:-1,Sailor
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/_unknown/sailor.cff
+#EXTINF:-1,Soom
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/_unknown/soom.cff

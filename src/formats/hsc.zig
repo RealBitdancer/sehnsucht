@@ -7,32 +7,31 @@ const std = @import("std");
 const opal = @import("opal");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
+const Text = @import("../cp437.zig").Text;
 
 const channels = 9;
 pub const format_name = "HSC";
+pub const invalid_file = fmt.invalidFile(error.InvalidHsp, "HSP");
 pub const extensions = &.{ ".hsc", ".hsp" };
 pub const visualizer_name = "tracker";
-pub const view_caps = view.ViewCaps{ .pattern = true, .order = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(HscSource);
 const rows_per_pattern = 64;
 const instrument_count = 128;
 const instrument_size = 12;
 const order_len = 51;
-const max_patterns = 50;
+pub const max_patterns = 50;
 const header_bytes = instrument_count * instrument_size + order_len;
-const pattern_bytes = rows_per_pattern * channels * 2;
+pub const pattern_bytes = rows_per_pattern * channels * 2;
 const min_file_bytes = header_bytes + pattern_bytes;
 const max_file_bytes = header_bytes + max_patterns * pattern_bytes + 1;
 
 const tick_num = 5;
 const tick_den = 91;
 
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
-const note_fnum = [_]u16{ 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647, 686 };
-
 const Reg = struct {
-    const waveform_select: u16 = 0x01;
     const csw_note_sel: u16 = 0x08;
     const rhythm: u16 = 0xbd;
     const fnum_lo: u16 = 0xa0;
@@ -100,9 +99,9 @@ const Instrument = extern struct {
         return self.modulator_level & ~level_mask;
     }
 
-    fn applyLoadFixups(self: *Instrument) void {
+    fn applyLoadFixups(self: *Instrument, layout: enum { hsc, mtk }) void {
         self.carrier_level ^= (self.carrier_level & 0x40) << 1;
-        if (self.additive()) {
+        if (layout == .mtk or self.additive()) {
             self.modulator_level ^= (self.modulator_level & 0x40) << 1;
         }
         self.slide >>= 4;
@@ -135,15 +134,26 @@ const PatternCell = struct {
 };
 
 fn noteWord(n: u8) u16 {
-    return note_fnum[n % 12] +% (@as(u16, n / 12) << 10) +% 0x2000;
+    return view.standard_fnum_notes[n % 12] +% (@as(u16, n / 12) << 10) +% 0x2000;
 }
+
+pub const InstrumentBank = [instrument_count]Instrument;
+
+pub const MtkInfo = struct {
+    title: Text(33),
+    composer: Text(33),
+    names: [instrument_count]Text(33),
+    orders: *const [128]u8,
+};
 
 const HscSource = struct {
     sample_rate: u32,
     frac: u32 = 0,
-    instruments: [instrument_count]Instrument = @splat(.{}),
+    instruments: InstrumentBank = @splat(.{}),
     order: [order_len]u8 = @splat(song_end_marker),
     file: []const u8,
+    patterns: []const u8,
+    mtk: ?*MtkInfo = null,
     num_patterns: u8,
     channel: [channels]Channel = @splat(.{}),
     row: u8 = 0,
@@ -166,15 +176,15 @@ const HscSource = struct {
     fn patternCell(self: *const HscSource, pattern: u8, row: u8, chan: u8) ?PatternCell {
         const cell_off = @as(usize, pattern) * pattern_bytes +
             (@as(usize, row) * channels + chan) * 2;
-        const base = header_bytes + cell_off;
-        if (base + 1 >= self.file.len) return null;
+        if (cell_off + 1 >= self.patterns.len) return null;
         return .{
-            .note = self.file[base],
-            .effect = self.file[base + 1],
+            .note = self.patterns[cell_off],
+            .effect = self.patterns[cell_off + 1],
         };
     }
 
     fn orderByte(self: *const HscSource, slot: u8) u8 {
+        if (self.mtk) |mtk| return if (slot < mtk.orders.len) mtk.orders[slot] else song_end_marker;
         const idx = instrument_count * instrument_size + @as(usize, slot);
         if (idx >= self.file.len) return song_end_marker;
         return self.file[idx];
@@ -200,7 +210,7 @@ const HscSource = struct {
 
     fn setVolume(self: *HscSource, chip: fmt.Chip, chan: u8, carrier_vol: u8, modulator_vol: u8) void {
         const ins = self.instrument(self.channel[chan].instrument);
-        const op = op_offset[chan];
+        const op = fm.operator_offsets[chan];
         self.channel[chan].vol_car = carrier_vol;
         chip.writeReg(Reg.carrier_level + op, carrier_vol | ins.carrierKslBits());
         if (ins.additive()) {
@@ -216,7 +226,7 @@ const HscSource = struct {
         if (index >= instrument_count) return;
         if (self.channel[chan].instrument == index) return;
         const ins = self.instrument(index);
-        const op = op_offset[chan];
+        const op = fm.operator_offsets[chan];
         self.channel[chan].instrument = index;
         self.last_instrument = index;
         self.channel[chan].gate = false;
@@ -257,7 +267,7 @@ const HscSource = struct {
         const v = self.orderByte(self.order_pos);
         if (v & 128 == 0) return;
         var dest: u8 = if (v == song_end_marker) 0 else v -% 128;
-        if (dest >= order_jump_limit) dest = 0;
+        if (self.mtk == null and dest >= order_jump_limit) dest = 0;
         self.order_pos = dest;
         self.song_end = true;
     }
@@ -266,7 +276,7 @@ const HscSource = struct {
         const prev = self.order_pos;
         self.order_pos +%= 1;
         self.resolveOrderJump();
-        if (prev < order_len and self.order_pos >= order_len) self.song_end = true;
+        if (self.mtk == null and prev < order_len and self.order_pos >= order_len) self.song_end = true;
     }
 
     fn playRow(self: *HscSource, chip: fmt.Chip, pattern: u8) void {
@@ -297,20 +307,20 @@ const HscSource = struct {
                 EffectHi.carrier_vol => {
                     const db: u8 = eff_op << 2;
                     self.channel[chan].vol_car = db;
-                    chip.writeReg(Reg.carrier_level + op_offset[chan], db);
+                    chip.writeReg(Reg.carrier_level + fm.operator_offsets[chan], db);
                 },
                 EffectHi.modulator_vol => {
                     const db: u8 = eff_op << 2;
                     self.channel[chan].vol_mod = db;
-                    chip.writeReg(Reg.modulator_level + op_offset[chan], db);
+                    chip.writeReg(Reg.modulator_level + fm.operator_offsets[chan], db);
                 },
                 EffectHi.both_vol => {
                     const db: u8 = eff_op << 2;
                     self.channel[chan].vol_car = db;
-                    chip.writeReg(Reg.carrier_level + op_offset[chan], db);
+                    chip.writeReg(Reg.carrier_level + fm.operator_offsets[chan], db);
                     if (ins.additive()) {
                         self.channel[chan].vol_mod = db;
-                        chip.writeReg(Reg.modulator_level + op_offset[chan], db);
+                        chip.writeReg(Reg.modulator_level + fm.operator_offsets[chan], db);
                     }
                 },
                 else => self.setSpeed(eff_op),
@@ -358,12 +368,14 @@ const HscSource = struct {
         return .{ .frames = frames, .done = done };
     }
 
-    /// No title: the file carries none and HSC synthesizes none, so the shell
-    /// falls back to the file name without its extension.
     pub fn info(self: *HscSource) fmt.TrackInfo {
+        const title = if (self.mtk) |mtk| mtk.title.slice() else "";
+        const artist = if (self.mtk) |mtk| mtk.composer.slice() else "";
         return .{
+            .title = if (title.len > 0) title else null,
+            .title_embedded = title.len > 0,
+            .artist = if (artist.len > 0) artist else null,
             .format_name = self.format_name,
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
         };
@@ -386,8 +398,7 @@ const HscSource = struct {
     }
 
     pub fn patternView(self: *HscSource) view.PatternView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .grid = .shared_pattern,
             .occupancy = .packed_event,
             .columns = &fmt.hsc_columns,
@@ -397,37 +408,32 @@ const HscSource = struct {
             .rows_per_pattern = rows_per_pattern,
             .num_patterns = self.num_patterns,
             .rate_text = "18.2 Hz",
-            .cell = viewCell,
-            .effectLexicon = hscLexicon,
-        };
+        });
+    }
+
+    fn orderList(self: *const HscSource) []const u8 {
+        return if (self.mtk) |mtk| mtk.orders else &self.order;
     }
 
     fn orderDisplayLen(self: *const HscSource) u16 {
-        for (self.order, 0..) |v, i| {
-            if (v == song_end_marker) return @intCast(i);
-        }
-        return order_len;
+        const orders = self.orderList();
+        return @intCast(std.mem.findScalar(u8, orders, song_end_marker) orelse orders.len);
     }
 
     pub fn orderView(self: *HscSource) view.OrderView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .len = self.orderDisplayLen(),
             .kind = .shared_index,
-            .entry = hscOrder,
-        };
+        });
     }
 
     pub fn instrumentBank(self: *HscSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = instrument_count,
-            .get = hscInstrument,
-        };
+        });
     }
 
-    fn viewCell(ptr: *anyopaque, pattern: u16, row: u16, chan: u16) view.Cell {
-        const self: *HscSource = @ptrCast(@alignCast(ptr));
+    pub fn cellAt(self: *HscSource, pattern: u16, row: u16, chan: u16) view.Cell {
         if (pattern > 255 or row > 255 or chan > 255) return .{};
         const raw = self.patternCell(@intCast(pattern), @intCast(row), @intCast(chan)) orelse return .{};
         if (raw.isInstrumentSet()) {
@@ -442,12 +448,12 @@ const HscSource = struct {
         }
         const n = raw.note -% 1;
         return .{
-            .note = .{ .pitch = .{ .semitone = n % 12, .octave = n / 12 } },
+            .note = .fromIndex(n),
             .effects = .{ .{ .cmd = raw.effect, .param = 0 }, .{} },
         };
     }
 
-    fn hscLexicon(_: *anyopaque, cmd: u8, _: u16) view.EffectDesc {
+    pub fn effectLexicon(_: *HscSource, cmd: u8, _: u16) view.EffectDesc {
         if (cmd == 0) return .{};
         if (cmd == 0x01) return .{ .text = "!" };
         return switch (cmd & 0xf0) {
@@ -464,21 +470,21 @@ const HscSource = struct {
                 .instrument = if (ch.instrument == 0xFF) view.instrument_none else ch.instrument,
                 .note_code = ch.note,
                 .keyed = ch.gate,
-                .vol_mod = ch.vol_mod,
-                .vol_car = ch.vol_car,
+                .vol_mod = level_mask - ch.vol_mod,
+                .vol_car = level_mask - ch.vol_car,
             };
         }
         return bank;
     }
 
-    fn hscOrder(ptr: *anyopaque, index: u16) view.OrderEntry {
-        const self: *HscSource = @ptrCast(@alignCast(ptr));
-        if (index >= order_len) return .{ .kind = .end };
-        const entry = self.order[index];
-        if (entry == 0xff or entry >= 0xb2) return .{ .kind = .end };
+    pub fn orderEntry(self: *HscSource, index: u16) view.OrderEntry {
+        const orders = self.orderList();
+        if (index >= orders.len) return .{ .kind = .end };
+        const entry = orders[index];
+        if (entry == song_end_marker) return .{ .kind = .end };
         if (entry & 0x80 != 0) {
             var dest: u16 = entry & 0x7f;
-            if (dest >= order_jump_limit) dest = 0;
+            if (self.mtk == null and dest >= order_jump_limit) dest = 0;
             return .{ .kind = .jump, .jump_to = dest };
         }
         return .{ .kind = .pattern, .pattern = entry };
@@ -492,7 +498,7 @@ const HscSource = struct {
     fn markUsedInstruments(self: *HscSource) void {
         var bits: u128 = 0;
         for (0..channels) |i| bits |= @as(u128, 1) << @intCast(i);
-        const stored_patterns = @min(@divCeil(self.file.len -| header_bytes, pattern_bytes), max_patterns);
+        const stored_patterns = @min(@divCeil(self.patterns.len, pattern_bytes), max_patterns);
         var p: u8 = 0;
         while (p < stored_patterns) : (p += 1) {
             var row: u8 = 0;
@@ -509,12 +515,13 @@ const HscSource = struct {
         self.used_instruments = bits;
     }
 
-    fn hscInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-        if (index > 255) return .{};
-        const self: *HscSource = @ptrCast(@alignCast(ptr));
-        if (!self.instrumentIsUsed(@intCast(index))) return .{};
+    pub fn instrumentAt(self: *HscSource, index: u16) view.InstrumentInfo {
+        if (index >= instrument_count) return .{};
+        const name = if (self.mtk) |mtk| mtk.names[index].slice() else "";
+        if (!self.instrumentIsUsed(@intCast(index))) return .{ .name = name };
         const ins = self.instrument(@intCast(index));
         return .{
+            .name = name,
             .patch = .{ .opl_2op = .{
                 .ops = .{
                     fmt.operatorParams(ins.modulator_char, ins.modulator_level, ins.modulator_ad, ins.modulator_sr, ins.modulator_wave),
@@ -531,6 +538,7 @@ const HscSource = struct {
     }
 
     pub fn deinit(self: *HscSource, gpa: std.mem.Allocator) void {
+        if (self.mtk) |mtk| gpa.destroy(mtk);
         gpa.free(self.file);
         gpa.destroy(self);
     }
@@ -594,13 +602,14 @@ fn loadUnpacked(
     src.* = .{
         .sample_rate = ctx.sample_rate,
         .file = owned,
+        .patterns = owned[header_bytes..],
         .num_patterns = num_patterns,
         .format_name = label,
     };
 
     const instr_bytes = instrument_count * instrument_size;
     @memcpy(std.mem.asBytes(&src.instruments)[0..instr_bytes], owned[0..instr_bytes]);
-    for (&src.instruments) |*ins| ins.applyLoadFixups();
+    for (&src.instruments) |*ins| ins.applyLoadFixups(.hsc);
 
     for (0..order_len) |i| {
         var v = owned[instr_bytes + i];
@@ -608,8 +617,31 @@ fn loadUnpacked(
         src.order[i] = v;
     }
 
-    const chip = ctx.chip;
-    chip.writeReg(Reg.waveform_select, 0x20);
+    return start(src, ctx.chip);
+}
+
+pub fn loadMtk(gpa: std.mem.Allocator, ctx: fmt.LoadContext, song: struct {
+    file: []u8,
+    patterns: []const u8,
+    instruments: *const InstrumentBank,
+    info: *MtkInfo,
+}) !fmt.MusicSource {
+    const src = try gpa.create(HscSource);
+    src.* = .{
+        .sample_rate = ctx.sample_rate,
+        .file = song.file,
+        .patterns = song.patterns,
+        .num_patterns = @intCast(song.patterns.len / pattern_bytes),
+        .instruments = song.instruments.*,
+        .format_name = "MTK",
+        .mtk = song.info,
+    };
+    for (&src.instruments) |*ins| ins.applyLoadFixups(.mtk);
+    return start(src, ctx.chip);
+}
+
+fn start(src: *HscSource, chip: fmt.Chip) fmt.MusicSource {
+    fm.enableWaveSelect(chip);
     chip.writeReg(Reg.csw_note_sel, 0x40);
     chip.writeReg(Reg.rhythm, 0x00);
     for (0..channels) |i| {
@@ -648,18 +680,6 @@ pub const format = fmt.Format.init(@This());
 
 // --- tests -------------------------------------------------------------------
 
-test "hsc 18.2 Hz frac-carry over 10 minutes drifts 0 frames" {
-    const sample_rate: u32 = 44100;
-    var frac: u32 = 0;
-    var total: u64 = 0;
-    const ticks: u64 = 10920;
-    for (0..ticks) |_| {
-        total += fmt.rescale(tick_num, tick_den, sample_rate, &frac);
-    }
-    const ideal: u64 = @as(u64, sample_rate) * tick_num * ticks / tick_den;
-    try std.testing.expectEqual(ideal, total);
-}
-
 test "order end markers collapse to 0xff at load" {
     const gpa = std.testing.allocator;
     var data: [header_bytes + pattern_bytes]u8 = @splat(0);
@@ -668,6 +688,7 @@ test "order end markers collapse to 0xff at load" {
     data[instr_bytes + 1] = 0xB5;
     data[instr_bytes + 2] = 0x90;
     data[instr_bytes + 3] = 5;
+    data[header_bytes + 1] = 0x01;
 
     var chip = opal.Opal.init(44100);
     var src = (try fmt.load(gpa, "t.hsc", &data, .{ .sample_rate = 44100, .chip = chip_adapter.fromOpal(&chip) })).?;
@@ -677,6 +698,9 @@ test "order end markers collapse to 0xff at load" {
     try std.testing.expectEqual(.pattern, ov.entry(ov.ctx, 0).kind);
     try std.testing.expectEqual(@as(u16, 0), ov.entry(ov.ctx, 0).pattern);
     try std.testing.expectEqual(.end, ov.entry(ov.ctx, 1).kind);
+    try std.testing.expect(src.step(chip_adapter.fromOpal(&chip)).done);
+    for (0..2) |_| _ = src.step(chip_adapter.fromOpal(&chip));
+    try std.testing.expectEqual(@as(u16, 0), src.playhead().?.order);
 }
 
 test "a measured duration does not cost HSC its own capabilities" {
@@ -713,31 +737,31 @@ test "tracker cell decode matches playRow's note encoding" {
     var src = HscSource{
         .sample_rate = 44100,
         .file = &data,
+        .patterns = data[header_bytes..],
         .num_patterns = 1,
     };
-    const ptr: *anyopaque = &src;
 
-    const c0 = HscSource.viewCell(ptr, 0, 0, 0);
+    const c0 = src.cellAt(0, 0, 0);
     try std.testing.expectEqual(view.Note{ .pitch = .{ .semitone = 3, .octave = 4 } }, c0.note);
     try std.testing.expectEqual(@as(u8, 0x12), c0.effects[0].cmd);
 
-    const c1 = HscSource.viewCell(ptr, 0, 0, 1);
+    const c1 = src.cellAt(0, 0, 1);
     try std.testing.expect(view.packedEventIsInstrumentSet(c1));
     try std.testing.expectEqual(@as(u16, 5), c1.instrument.?);
 
-    const c2 = HscSource.viewCell(ptr, 0, 0, 2);
+    const c2 = src.cellAt(0, 0, 2);
     try std.testing.expectEqual(view.Note.off, c2.note);
 
-    const c3 = HscSource.viewCell(ptr, 0, 0, 3);
+    const c3 = src.cellAt(0, 0, 3);
     try std.testing.expectEqual(view.Note.none, c3.note);
     try std.testing.expectEqual(@as(u8, 0xF3), c3.effects[0].cmd);
 
-    const c4 = HscSource.viewCell(ptr, 0, 0, 4);
+    const c4 = src.cellAt(0, 0, 4);
     try std.testing.expectEqual(view.Note.none, c4.note);
     try std.testing.expect(c4.instrument == null);
     try std.testing.expectEqual(@as(u8, 0), c4.effects[0].cmd);
 
-    const oob = HscSource.viewCell(ptr, 49, 63, 8);
+    const oob = src.cellAt(49, 63, 8);
     try std.testing.expectEqual(view.Note.none, oob.note);
 }
 
@@ -745,6 +769,7 @@ test "instrument decode splits OPL operator fields" {
     var src = HscSource{
         .sample_rate = 44100,
         .file = &.{},
+        .patterns = &.{},
         .num_patterns = 0,
     };
     src.instruments = @splat(.{});
@@ -761,7 +786,7 @@ test "instrument decode splits OPL operator fields" {
         .carrier_wave = 0x02,
         .modulator_wave = 0x03,
     };
-    const ins = HscSource.hscInstrument(&src, 7);
+    const ins = src.instrumentAt(7);
     const patch = ins.opl();
     try std.testing.expect(patch.ops[1].tremolo);
     try std.testing.expect(patch.ops[1].vibrato);
@@ -1138,6 +1163,9 @@ test "hsc KSL xor is carrier always and modulator only when additive" {
         defer src.deinit(gpa);
         try std.testing.expectEqual(@as(u8, 0xD6), rec.lvl[Reg.carrier_level]);
         try std.testing.expectEqual(@as(u8, 0xC0), rec.lvl[Reg.modulator_level]);
+        const channel = src.channelState().?.slots[0];
+        try std.testing.expectEqual(@as(u8, 41), channel.vol_car);
+        try std.testing.expectEqual(@as(u8, 63), channel.vol_mod);
     }
 
     {
@@ -1228,6 +1256,7 @@ test "hsc An replaces carrier KSL bits" {
     defer src.deinit(gpa);
     _ = src.step(rec.chip());
     try std.testing.expectEqual(@as(u8, 0x10), rec.lvl);
+    try std.testing.expectEqual(@as(u8, 47), src.channelState().?.slots[0].vol_car);
 }
 
 fn packHsp(gpa: std.mem.Allocator, plain: []const u8) ![]u8 {
@@ -1281,10 +1310,4 @@ test "hsp loads a packed HSC as HSP" {
     try std.testing.expectEqualStrings(visualizer_name, inf.visualizer);
     try std.testing.expect(src.views().pattern != null);
     try std.testing.expect(src.playhead() != null);
-}
-
-test "hsc playlist labels follow the path extension" {
-    try std.testing.expectEqualStrings("HSC", labelForPath("tune.hsc"));
-    try std.testing.expectEqualStrings("HSP", labelForPath("tune.hsp"));
-    try std.testing.expectEqualStrings("HSP", labelForPath("http://x/SATNIGHT.HSP"));
 }

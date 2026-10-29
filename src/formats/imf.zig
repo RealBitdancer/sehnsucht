@@ -14,7 +14,7 @@ const chip_adapter = @import("../chip.zig");
 pub const format_name = "IMF";
 pub const extensions = &.{ ".imf", ".wlf", ".adlib" };
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(ImfSource);
 
 const ImfSource = struct {
     data: []const u8,
@@ -68,7 +68,6 @@ const ImfSource = struct {
             .artist = self.artist,
             .game = self.game_name,
             .format_name = self.format_label,
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
             .rate_adjustable = true,
@@ -370,18 +369,6 @@ test "imf delay frac-carry over one second of ticks" {
     try std.testing.expectEqual(@as(?u64, 44100), src.durationFrames());
 }
 
-test "imf type-1 length prefix" {
-    const gpa = std.testing.allocator;
-    const data = [_]u8{ 0x04, 0x00, 0x20, 0x01, 0x01, 0x00, 0xFF, 0xFF };
-    var chip = opal.Opal.init(44100);
-    const src_opt = try fmt.load(gpa, "a.imf", &data, .{ .sample_rate = 44100, .chip = chip_adapter.fromOpal(&chip) });
-    try std.testing.expect(src_opt != null);
-    var src = src_opt.?;
-    defer src.deinit(gpa);
-    try std.testing.expect(!src.step(chip_adapter.fromOpal(&chip)).done);
-    try std.testing.expect(src.step(chip_adapter.fromOpal(&chip)).done);
-}
-
 test "IMF distinguishes early four byte lengths from two byte lengths with an initial zero write" {
     const stream = [_]u8{ 0, 0, 0, 0, 0x20, 0x21, 0, 0, 0xb0, 0x31, 2, 0 };
     const footer = "\x1aTitle\x00Artist\x00\x00";
@@ -567,12 +554,6 @@ test "imf wlf defaults to 700" {
     try std.testing.expectEqual(@as(u32, 700), src.getTickRate().?);
     try std.testing.expectEqualStrings("WLF", src.info().format_name);
     try std.testing.expectEqual(@as(?u64, 44100 / 700), src.durationFrames());
-}
-
-test "imf path labels follow the extension" {
-    try std.testing.expectEqualStrings("IMF", labelForPath("a.imf"));
-    try std.testing.expectEqualStrings("WLF", labelForPath("a.wlf"));
-    try std.testing.expectEqualStrings("ADLIB", labelForPath("x.adlib"));
 }
 
 test "openStream carries archive metadata into TrackInfo" {

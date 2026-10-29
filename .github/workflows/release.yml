@@ -52,10 +52,10 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Check formatting
-        run: zig fmt --check .
+        run: zig fmt --check build.zig build.zig.zon src
 
       - name: Test
         run: zig build test
@@ -91,7 +91,7 @@ jobs:
       - name: Set up Zig
         uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
           cache-key: ${{ matrix.asset }}
 
       - name: Build

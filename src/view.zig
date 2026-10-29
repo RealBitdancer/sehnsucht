@@ -19,13 +19,28 @@ pub const ViewCaps = packed struct(u8) {
     dump: bool = false,
     _reserved: u3 = 0,
 
-    pub fn subsetOf(need: ViewCaps, have: ViewCaps) bool {
-        inline for (@typeInfo(ViewCaps).@"struct".field_names) |field_name| {
-            if (field_name.len != 0 and field_name[0] == '_') continue;
-            if (@field(need, field_name) and !@field(have, field_name)) return false;
-        }
-        return true;
+    pub fn forSource(comptime T: type) ViewCaps {
+        return .{
+            .pattern = @hasDecl(T, "patternView"),
+            .order = @hasDecl(T, "orderView"),
+            .instruments = @hasDecl(T, "instrumentBank"),
+            .sequence = @hasDecl(T, "sequenceView"),
+            .dump = @hasDecl(T, "dumpView"),
+        };
     }
+
+    pub fn subsetOf(need: ViewCaps, have: ViewCaps) bool {
+        const mask: u8 = @bitCast(need);
+        return mask & @as(u8, @bitCast(have)) == mask;
+    }
+};
+
+pub const SourceSnapshot = struct {
+    playhead: ?Playhead = null,
+    channels: ?ChannelStateBank = null,
+    sequence: ?SequenceStateBank = null,
+    pattern_cursors: ?PatternCursorBank = null,
+    pcm: ?PcmState = null,
 };
 
 pub const SourceViews = struct {
@@ -46,46 +61,38 @@ pub const SourceViews = struct {
     }
 };
 
-pub fn SeqLock(comptime T: type) type {
+pub fn TripleBuffer(comptime T: type) type {
     comptime {
         rejectPointers(T);
     }
     return struct {
-        seq: std.atomic.Value(u32) = .init(0),
-        data: [@sizeOf(T)]std.atomic.Value(u8) = @splat(.init(0)),
-        const max_retries: u32 = 128;
+        const ready: u8 = 1 << 7;
 
-        pub fn write(self: *@This(), value: T) void {
-            _ = self.seq.fetchAdd(1, .acq_rel);
-            for (&self.data, std.mem.asBytes(&value)) |*byte, source| byte.store(source, .release);
-            _ = self.seq.fetchAdd(1, .release);
+        slots: [3]T = @splat(.{}),
+        reader: u8 = 0,
+        writer: u8 = 1,
+        present: bool = false,
+        pending: std.atomic.Value(u8) = .init(2),
+
+        pub fn write(self: *@This(), value: ?T) void {
+            if (value == null and !self.present) return;
+            self.present = value != null;
+            self.slots[self.writer] = value orelse .{};
+            self.writer = self.pending.swap(self.writer | ready, .acq_rel) & ~ready;
         }
 
-        pub fn read(self: *const @This()) T {
-            var tries: u32 = 0;
-            while (tries < max_retries) {
-                var spins: u32 = 0;
-                var a = self.seq.load(.acquire);
-                while (a & 1 != 0) {
-                    if (spins == 1_000_000) return std.mem.zeroes(T);
-                    spins += 1;
-                    std.atomic.spinLoopHint();
-                    a = self.seq.load(.acquire);
-                }
-                var copy: T = undefined;
-                for (std.mem.asBytes(&copy), &self.data) |*byte, *source| byte.* = source.load(.acquire);
-                const b = self.seq.load(.acquire);
-                if (a == b) return copy;
-                tries += 1;
+        pub fn read(self: *@This()) T {
+            if (self.pending.load(.acquire) & ready != 0) {
+                self.reader = self.pending.swap(self.reader, .acq_rel) & ~ready;
             }
-            return std.mem.zeroes(T);
+            return self.slots[self.reader];
         }
     };
 }
 
 fn rejectPointers(comptime T: type) void {
     switch (@typeInfo(T)) {
-        .pointer => @compileError("SeqLock T cannot hold pointers"),
+        .pointer => @compileError("TripleBuffer T cannot hold pointers"),
         .@"struct" => |s| {
             inline for (s.field_types) |field_type| rejectPointers(field_type);
         },
@@ -128,6 +135,10 @@ pub const Note = union(enum) {
     cut,
     rest,
     hold,
+
+    pub fn fromIndex(index: u8) Note {
+        return .{ .pitch = .{ .semitone = index % 12, .octave = index / 12 } };
+    }
 };
 
 pub const CellExtra = union(enum) {
@@ -170,8 +181,114 @@ pub const EffectDesc = struct {
 
 pub const standard_fnum_notes = [12]u16{ 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647, 686 };
 
+fn Options(comptime V: type) type {
+    const fields = @typeInfo(V).@"struct";
+    const n = std.meta.fieldIndex(V, "ctx").?;
+    return @Struct(.auto, null, fields.field_names[0..n], fields.field_types[0..n], fields.field_attrs[0..n]);
+}
+
+fn bind(comptime V: type, source: anytype, options: Options(V)) V {
+    const T = @typeInfo(@TypeOf(source)).pointer.child;
+    var result: V = undefined;
+    result.ctx = source;
+    inline for (@typeInfo(Options(V)).@"struct".field_names) |name| {
+        @field(result, name) = @field(options, name);
+    }
+    const first = std.meta.fieldIndex(V, "ctx").? + 1;
+    inline for (@typeInfo(V).@"struct".field_names[first..]) |name| {
+        @field(result, name) = if (@typeInfo(@FieldType(V, name)) != .optional or @hasDecl(T, name))
+            @field(Adapter(T), name)
+        else
+            null;
+    }
+    return result;
+}
+
+fn Adapter(comptime T: type) type {
+    return struct {
+        fn cast(ctx: *anyopaque) *T {
+            return @ptrCast(@alignCast(ctx));
+        }
+
+        fn riffName(ctx: *anyopaque, riff_id: u16) []const u8 {
+            return cast(ctx).riffName(riff_id);
+        }
+
+        fn cell(ctx: *anyopaque, pattern: u16, row: u16, chan: u16) Cell {
+            return cast(ctx).cellAt(pattern, row, chan);
+        }
+
+        fn channelInfo(ctx: *anyopaque, chan: u16) ChannelInfo {
+            return cast(ctx).channelInfo(chan);
+        }
+
+        fn effectLexicon(ctx: *anyopaque, cmd: u8, param: u16) EffectDesc {
+            return cast(ctx).effectLexicon(cmd, param);
+        }
+
+        fn patternName(ctx: *anyopaque, pattern: u16) []const u8 {
+            return cast(ctx).patternName(pattern);
+        }
+
+        fn entry(ctx: *anyopaque, index: u16) OrderEntry {
+            return cast(ctx).orderEntry(index);
+        }
+
+        fn channelRef(ctx: *anyopaque, index: u16, chan: u16) ChannelRef {
+            return cast(ctx).channelRef(index, chan);
+        }
+
+        fn get(ctx: *anyopaque, index: u16) InstrumentInfo {
+            return cast(ctx).instrumentAt(index);
+        }
+
+        fn macroStep(ctx: *anyopaque, index: u16, kind: MacroKind, step: u16) MacroStep {
+            return cast(ctx).macroStep(index, kind, step);
+        }
+
+        fn track(ctx: *anyopaque, index: u16) SequenceTrack {
+            return cast(ctx).trackAt(index);
+        }
+
+        fn eventLexicon(ctx: *anyopaque, ev: SequenceEvent) EffectDesc {
+            return cast(ctx).eventLexicon(ev);
+        }
+
+        fn eventsInRange(ctx: *anyopaque, tick0: u32, tick1: u32, dest: []SequenceEvent) EventRange {
+            return cast(ctx).eventsInRange(tick0, tick1, dest);
+        }
+
+        fn programAt(ctx: *anyopaque, program: u16) []const u8 {
+            return cast(ctx).programAt(program);
+        }
+
+        fn bytecodePage(ctx: *anyopaque, chan: u16, from: u32, skip: u32, dest: []SequenceEvent) EventRange {
+            return cast(ctx).bytecodePage(chan, from, skip, dest);
+        }
+
+        fn bytecodeWindow(ctx: *anyopaque, chan: u16, from: u32, dest: []SequenceEvent) EventRange {
+            return cast(ctx).bytecodeWindow(chan, from, dest);
+        }
+
+        fn eventAt(ctx: *anyopaque, index: u32) SequenceEvent {
+            return cast(ctx).eventAt(index);
+        }
+
+        fn labelTable(ctx: *anyopaque, label: u16) u32 {
+            return cast(ctx).labelTable(label);
+        }
+
+        fn branchAt(ctx: *anyopaque, index: u16) SequenceBranch {
+            return cast(ctx).branchAt(index);
+        }
+
+        fn markerAt(ctx: *anyopaque, index: u32) SequenceMarker {
+            return cast(ctx).markerAt(index);
+        }
+    };
+}
+
 pub const PatternView = struct {
-    ctx: *anyopaque,
     grid: GridKind,
     occupancy: Occupancy,
     columns: []const ColumnId,
@@ -187,11 +304,16 @@ pub const PatternView = struct {
     rate_text: []const u8 = "",
     fnum_notes: *const [12]u16 = &standard_fnum_notes,
     fnum_octave_offset: i8 = 0,
+    ctx: *anyopaque,
     riffName: ?*const fn (ctx: *anyopaque, riff_id: u16) []const u8 = null,
     cell: *const fn (ctx: *anyopaque, pattern: u16, row: u16, chan: u16) Cell,
     channelInfo: ?*const fn (ctx: *anyopaque, chan: u16) ChannelInfo = null,
     effectLexicon: ?*const fn (ctx: *anyopaque, cmd: u8, param: u16) EffectDesc = null,
     patternName: ?*const fn (ctx: *anyopaque, pattern: u16) []const u8 = null,
+
+    pub fn init(source: anytype, options: Options(PatternView)) PatternView {
+        return bind(PatternView, source, options);
+    }
 };
 
 pub const OrderKind = enum {
@@ -214,12 +336,16 @@ pub const ChannelRef = struct {
 };
 
 pub const OrderView = struct {
-    ctx: *anyopaque,
     len: u16,
     kind: OrderKind,
     restart: ?u16 = null,
+    ctx: *anyopaque,
     entry: *const fn (ctx: *anyopaque, index: u16) OrderEntry,
     channelRef: ?*const fn (ctx: *anyopaque, index: u16, chan: u16) ChannelRef = null,
+
+    pub fn init(source: anytype, options: Options(OrderView)) OrderView {
+        return bind(OrderView, source, options);
+    }
 };
 
 pub const InstrumentKind = enum { empty, opl_2op, opl_4op, midi, sample };
@@ -342,10 +468,14 @@ pub const MacroStep = struct {
 };
 
 pub const InstrumentBank = struct {
-    ctx: *anyopaque,
     count: u16,
+    ctx: *anyopaque,
     get: *const fn (ctx: *anyopaque, index: u16) InstrumentInfo,
     macroStep: ?*const fn (ctx: *anyopaque, index: u16, kind: MacroKind, step: u16) MacroStep = null,
+
+    pub fn init(source: anytype, options: Options(InstrumentBank)) InstrumentBank {
+        return bind(InstrumentBank, source, options);
+    }
 };
 
 pub const instrument_none: u16 = std.math.maxInt(u16);
@@ -456,13 +586,16 @@ pub const SequenceMarker = struct {
 };
 
 pub const SequenceView = struct {
-    ctx: *anyopaque,
     kind: SequenceKind,
     position_unit: enum { tick, event_index } = .tick,
     track_count: u16,
     channel_count: u16,
     tick_rate: u32,
     length_ticks: u32,
+    event_count: u32 = 0,
+    branch_count: u16 = 0,
+    marker_count: u32 = 0,
+    ctx: *anyopaque,
     track: *const fn (ctx: *anyopaque, index: u16) SequenceTrack,
     eventLexicon: ?*const fn (ctx: *anyopaque, ev: SequenceEvent) EffectDesc = null,
     eventsInRange: ?*const fn (
@@ -476,11 +609,44 @@ pub const SequenceView = struct {
     bytecodeWindow: ?*const fn (ctx: *anyopaque, chan: u16, from: u32, dest: []SequenceEvent) EventRange = null,
     eventAt: ?*const fn (ctx: *anyopaque, index: u32) SequenceEvent = null,
     labelTable: ?*const fn (ctx: *anyopaque, label: u16) u32 = null,
-    event_count: u32 = 0,
-    branch_count: u16 = 0,
     branchAt: ?*const fn (ctx: *anyopaque, index: u16) SequenceBranch = null,
-    marker_count: u32 = 0,
     markerAt: ?*const fn (ctx: *anyopaque, index: u32) SequenceMarker = null,
+
+    pub fn init(source: anytype, options: Options(SequenceView)) SequenceView {
+        return bind(SequenceView, source, options);
+    }
+
+    pub fn hasTickWindow(self: SequenceView) bool {
+        return self.eventsInRange != null or (self.eventAt != null and self.position_unit == .tick);
+    }
+
+    pub fn readTicks(self: SequenceView, tick0: u32, tick1: u32, dest: []SequenceEvent) EventRange {
+        if (tick1 <= tick0) return .{};
+        if (self.eventsInRange) |read| return read(self.ctx, tick0, tick1, dest);
+        const at = self.eventAt orelse return .{};
+        const first = self.bound(tick0, .lower);
+        const end = self.bound(tick1, .lower);
+        const written = @min(dest.len, end - first, std.math.maxInt(u16));
+        for (dest[0..written], first..) |*ev, i| ev.* = at(self.ctx, @intCast(i));
+        return .{ .written = @intCast(written), .total_in_range = end - first };
+    }
+
+    pub fn eventPosition(self: SequenceView, tick: u32) u32 {
+        if (self.position_unit == .event_index) return @min(tick, self.event_count -| 1);
+        return self.bound(tick, .upper) -| 1;
+    }
+
+    fn bound(self: SequenceView, tick: u32, comptime side: enum { lower, upper }) u32 {
+        const at = self.eventAt orelse return 0;
+        var lo: u32 = 0;
+        var hi = self.event_count;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const current = at(self.ctx, mid).tick;
+            if (current < tick or (side == .upper and current == tick)) lo = mid + 1 else hi = mid;
+        }
+        return lo;
+    }
 };
 
 pub const SequenceFx = packed struct(u8) {
@@ -535,7 +701,29 @@ pub const PatternCursorBank = struct {
     slots: [max_pattern_channels]PatternCursor = @splat(.{}),
 };
 
-pub const ChipKind = enum { opl2, dual_opl2, opl3, dual_opl3 };
+pub const ChipKind = enum {
+    opl2,
+    dual_opl2,
+    opl3,
+    dual_opl3,
+
+    pub fn label(self: ChipKind) []const u8 {
+        return switch (self) {
+            .opl2 => "OPL2",
+            .dual_opl2 => "Dual OPL2",
+            .opl3 => "OPL3",
+            .dual_opl3 => "Dual OPL3",
+        };
+    }
+
+    pub fn voiceCount(self: ChipKind) u8 {
+        return switch (self) {
+            .opl2 => 9,
+            .dual_opl2, .opl3 => 18,
+            .dual_opl3 => 36,
+        };
+    }
+};
 
 pub const LoopMark = struct {
     unit: enum { byte, sample, write },
@@ -626,21 +814,6 @@ pub const RegWrite = packed struct(u32) {
     _pad: u8 = 0,
 };
 
-pub fn visibleVoiceCount(dump: ?DumpView, opl3: bool, system: ?[]const u8) u8 {
-    if (dump) |d| {
-        return switch (d.chip) {
-            .opl2 => 9,
-            .dual_opl2, .opl3 => 18,
-            .dual_opl3 => 36,
-        };
-    }
-    if (system) |s| {
-        if (std.mem.eql(u8, s, "Dual OPL2") or std.mem.eql(u8, s, "OPL3")) return 18;
-        if (std.mem.eql(u8, s, "OPL2")) return 9;
-    }
-    return if (opl3) 18 else 9;
-}
-
 pub fn packedEventIsInstrumentSet(cell: Cell) bool {
     return cell.note == .none and cell.instrument != null and cell.effects[0].cmd == 0 and cell.extra == .none;
 }
@@ -661,29 +834,34 @@ test "ViewCaps.subsetOf requires every needed flag" {
     try std.testing.expect(ViewCaps.subsetOf(.{}, have));
 }
 
-test "SeqLock concurrent writer does not mix generations" {
-    const Payload = struct { a: u32 = 0, b: u32 = 0 };
+test "triple buffer publishes the latest snapshot and clears a missing bank once" {
+    var bank = TripleBuffer(ChannelStateBank){};
+    bank.write(.{ .channels = 4 });
+    bank.write(.{ .channels = 9 });
+    try std.testing.expectEqual(@as(u16, 9), bank.read().channels);
+    try std.testing.expectEqual(@as(u16, 9), bank.read().channels);
+    bank.write(null);
+    try std.testing.expectEqualDeep(ChannelStateBank{}, bank.read());
+    const slot = bank.writer;
+    bank.write(null);
+    try std.testing.expectEqual(slot, bank.writer);
+    bank.write(.{ .channels = 18 });
+    try std.testing.expectEqual(@as(u16, 18), bank.read().channels);
+}
+
+test "triple buffer concurrent writer does not mix generations" {
+    const Payload = struct { words: [256]u32 = @splat(0) };
     const Ctx = struct {
-        lock: SeqLock(Payload) = .{},
+        bank: TripleBuffer(Payload) = .{},
         stop: std.atomic.Value(bool) = .init(false),
-        mixed: std.atomic.Value(bool) = .init(false),
     };
     var ctx = Ctx{};
     const writer_fn = struct {
         fn run(c: *Ctx) void {
             var gen: u32 = 1;
             while (!c.stop.load(.acquire)) {
-                c.lock.write(.{ .a = gen, .b = gen });
+                c.bank.write(.{ .words = @splat(gen) });
                 gen +%= 1;
-            }
-        }
-    }.run;
-    const reader_fn = struct {
-        fn run(c: *Ctx) void {
-            var i: u32 = 0;
-            while (i < 50_000) : (i += 1) {
-                const p = c.lock.read();
-                if (p.a != p.b) c.mixed.store(true, .release);
             }
         }
     }.run;
@@ -692,7 +870,43 @@ test "SeqLock concurrent writer does not mix generations" {
         ctx.stop.store(true, .release);
         w.join();
     }
-    const r = try std.Thread.spawn(.{}, reader_fn, .{&ctx});
-    r.join();
-    try std.testing.expect(!ctx.mixed.load(.acquire));
+    var previous: u32 = 0;
+    for (0..50_000) |_| {
+        const snapshot = ctx.bank.read();
+        try std.testing.expect(snapshot.words[0] >= previous);
+        try std.testing.expect(std.mem.allEqual(u32, &snapshot.words, snapshot.words[0]));
+        previous = snapshot.words[0];
+    }
+}
+
+test "tick windows count simultaneous events beyond the destination" {
+    const Timeline = struct {
+        pub fn sequenceView(self: *@This()) SequenceView {
+            return .init(self, .{
+                .kind = .linear_midi,
+                .track_count = 1,
+                .channel_count = 1,
+                .tick_rate = 60,
+                .length_ticks = 6,
+                .event_count = 5,
+            });
+        }
+
+        pub fn eventAt(_: *@This(), index: u32) SequenceEvent {
+            const ticks = [_]u32{ 0, 2, 2, 2, 5 };
+            return .{ .tick = ticks[index], .instr_index = index };
+        }
+
+        pub fn trackAt(_: *@This(), _: u16) SequenceTrack {
+            return .{};
+        }
+    };
+    var timeline: Timeline = .{};
+    const seq = timeline.sequenceView();
+    var events: [2]SequenceEvent = undefined;
+    try std.testing.expectEqual(EventRange{ .written = 2, .total_in_range = 3 }, seq.readTicks(2, 5, &events));
+    try std.testing.expectEqual(1, events[0].instr_index);
+    try std.testing.expectEqual(2, events[1].instr_index);
+    try std.testing.expectEqual(EventRange{}, seq.readTicks(6, 5, &events));
+    try std.testing.expectEqual(EventRange{ .total_in_range = 5 }, seq.readTicks(0, 6, &.{}));
 }

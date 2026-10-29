@@ -93,17 +93,12 @@ pub const Model = struct {
     filename: []const u8,
     system: []const u8 = "OPL2",
     playlist_index: usize = 0,
-    playlist_count: usize = 0,
+    playlist: *const playlist.Playlist = &.{},
     playlist_playing: bool = true,
     shuffle: bool = false,
     loop_all: bool = false,
     can_playlist_prev: bool = false,
     can_playlist_next: bool = false,
-    playlist_name: []const u8 = &.{},
-    playlist_entries: []const []const u8 = &.{},
-    playlist_titles: []const ?[]const u8 = &.{},
-    playlist_played: []const bool = &.{},
-    playlist_unplayable: []const bool = &.{},
     playlist_list: playlist.ListState = .{},
     theme_list: theme_browser.State = .{},
     browse: browse.State,
@@ -245,7 +240,7 @@ pub const Model = struct {
         self.pending_seek = null;
         self.resetVisualMeters();
         if (self.menu_view == .visualize) {
-            const dest: MenuTab = if (self.playlist_entries.len > 0) .playlist else .browse;
+            const dest: MenuTab = if (self.playlist.entries.len > 0) .playlist else .browse;
             self.menu_view = dest;
             self.menu = dest;
             if (dest == .browse) {
@@ -279,7 +274,7 @@ pub const Model = struct {
     fn activeList(self: *Model) ?ActiveList {
         return switch (self.menu_view) {
             .browse => .{ .nav = &self.browse.nav, .count = self.browse.entries.len },
-            .playlist => .{ .nav = &self.playlist_list.nav, .count = self.playlist_entries.len },
+            .playlist => .{ .nav = &self.playlist_list.nav, .count = self.playlist.entries.len },
             .theme => .{ .nav = &self.theme_list.nav, .count = themes.len },
             else => null,
         };
@@ -393,7 +388,7 @@ pub const Model = struct {
         if (key.codepoint == vaxis.Key.enter or key.codepoint == vaxis.Key.kp_enter) {
             switch (self.menu_view) {
                 .browse => self.browse.activate(),
-                .playlist => self.playlist_list.requestPlay(self.playlist_entries.len),
+                .playlist => self.playlist_list.requestPlay(self.playlist.entries.len),
                 .theme => self.theme_index = @min(self.theme_list.nav.cursor, themes.len - 1),
                 .visualize, .quit => {},
             }
@@ -454,7 +449,7 @@ pub const Model = struct {
                     list.nav.cursor = idx;
                 } else switch (self.menu_view) {
                     .browse => self.browse.activate(),
-                    .playlist => self.playlist_list.requestPlay(self.playlist_entries.len),
+                    .playlist => self.playlist_list.requestPlay(self.playlist.entries.len),
                     .theme => self.theme_index = idx,
                     else => {},
                 }
@@ -478,7 +473,7 @@ pub const Model = struct {
 
     fn menuEnabled(self: *const Model, tab: MenuTab) bool {
         return switch (tab) {
-            .playlist => self.playlist_entries.len > 0,
+            .playlist => self.playlist.entries.len > 0,
             .visualize => self.has_track,
             .theme => themes.len > 0,
             else => true,
@@ -520,8 +515,8 @@ pub const Model = struct {
             return .quit;
         }
         self.menu_view = tab;
-        if (tab == .playlist and self.playlist_entries.len > 0) {
-            self.playlist_list.nav.syncTo(self.playlist_index, self.playlist_entries.len);
+        if (tab == .playlist and self.playlist.entries.len > 0) {
+            self.playlist_list.nav.syncTo(self.playlist_index, self.playlist.entries.len);
         }
         if (tab == .theme) {
             self.theme_list.nav.syncTo(self.theme_index, themes.len);
@@ -634,11 +629,7 @@ pub const Model = struct {
                 content,
                 theme,
                 self.frame_arena.allocator(),
-                self.playlist_name,
-                self.playlist_entries,
-                self.playlist_titles,
-                self.playlist_played,
-                self.playlist_unplayable,
+                self.playlist,
                 if (self.playlist_playing) self.playlist_index else null,
             ),
             .browse => self.browse.draw(content, theme),
@@ -691,7 +682,7 @@ pub const Model = struct {
             .spec_levels = &self.spec_levels,
             .spec_peaks = &self.spec_peaks,
             .spec_peak_glow = &self.spec_glow,
-            .voice_count = view.visibleVoiceCount(self.views.dump, self.track.opl3, self.track.system),
+            .voice_count = self.track.chip.voiceCount(),
             .nav = &self.nav,
             .pcm_bands = &self.pcm_bands,
             .pcm_band_peaks = &self.pcm_band_peaks,
@@ -819,7 +810,7 @@ pub const Model = struct {
             hints.appendAssumeCapacity(.{ .key = ",", .codepoint = ',', .label = "" });
             hints.appendAssumeCapacity(.{ .key = ".", .codepoint = '.', .label = "track", .glue = true });
         }
-        if (self.playlist_count > 1) {
+        if (self.playlist.entries.len > 1) {
             hints.appendAssumeCapacity(.{
                 .key = "L",
                 .codepoint = 'l',
@@ -878,10 +869,10 @@ pub const Model = struct {
             .{ .txt = "[Playing]", .style = theme.style(.state_playing) };
         paint.printAt(win, 1, 0, state.txt, state.style);
         var left0: u16 = 1 + @as(u16, @intCast(state.txt.len));
-        if (self.playlist_count > 1 and self.playlist_playing) {
+        if (self.playlist.entries.len > 1 and self.playlist_playing) {
             const pos = arena.print("{d}/{d}", .{
                 self.playlist_index + 1,
-                self.playlist_count,
+                self.playlist.entries.len,
             }) catch "";
             paint.printAt(win, left0 + 1, 0, pos, theme.style(.playlist_pos));
             left0 += 1 + @as(u16, @intCast(pos.len));
@@ -913,8 +904,8 @@ pub const Model = struct {
 
         const embedded: ?[]const u8 = if (self.track.title_embedded) self.track.title else null;
         const curated: ?[]const u8 = if (self.has_track and self.playlist_playing and
-            self.playlist_index < self.playlist_titles.len)
-            self.playlist_titles[self.playlist_index]
+            self.playlist_index < self.playlist.entries.len)
+            self.playlist.entries[self.playlist_index].title
         else
             null;
         const title = embedded orelse curated orelse self.track.title orelse
@@ -945,7 +936,7 @@ pub const Model = struct {
         {
             // Rightmost first. Mute sits outside the playlist pair, so it keeps
             // its column when that pair is hidden.
-            const playlist_lights = self.playlist_count > 1;
+            const playlist_lights = self.playlist.entries.len > 1;
             const lights = [_]struct { icon: []const u8, on: bool, shown: bool = true }{
                 .{ .icon = "⊘", .on = muted },
                 .{ .icon = "⤨", .on = self.shuffle, .shown = playlist_lights },
@@ -1340,8 +1331,9 @@ test "clearTrack drops to idle and falls back to the playlist view" {
     defer m.deinit();
 
     const entries = [_][]const u8{ "a.hsc", "b.vgm" };
-    m.playlist_entries = &entries;
-    m.playlist_count = 2;
+    var list = try playlist.Playlist.fromPaths(std.testing.allocator, &entries);
+    defer list.deinit(std.testing.allocator);
+    m.playlist = &list;
     m.menu = .visualize;
     m.menu_view = .visualize;
 
@@ -1367,8 +1359,9 @@ test "playlist cursor moves and Enter queues jump" {
     defer m.deinit();
 
     const entries = [_][]const u8{ "a.hsc", "b.vgm", "c.imf" };
-    m.playlist_entries = &entries;
-    m.playlist_count = 3;
+    var list = try playlist.Playlist.fromPaths(std.testing.allocator, &entries);
+    defer list.deinit(std.testing.allocator);
+    m.playlist = &list;
     m.playlist_index = 0;
     _ = m.handleKey(.{ .codepoint = vaxis.Key.f10 });
     _ = m.handleKey(.{ .codepoint = 'p' });
@@ -1427,8 +1420,9 @@ test "mouse clicks activate menu items and list rows" {
     defer m.deinit();
 
     const entries = [_][]const u8{ "a.hsc", "b.vgm", "c.imf" };
-    m.playlist_entries = &entries;
-    m.playlist_count = 3;
+    var list = try playlist.Playlist.fromPaths(std.testing.allocator, &entries);
+    defer list.deinit(std.testing.allocator);
+    m.playlist = &list;
 
     const width: u16 = 80;
     const height: u16 = 18;
@@ -1530,7 +1524,9 @@ test "status clicks produce transport keys and hidden controls lose their hit ar
     br.volume.store(50, .release);
     var model = try Model.init(gpa, &br, .{ .info = .{ .format_name = "IMF", .visualizer = "stream", .archive_track_count = 3, .rate_adjustable = true }, .filename = "a.imf" });
     defer model.deinit();
-    model.playlist_count = 3;
+    var list = try playlist.Playlist.fromPaths(gpa, &.{ "a.imf", "b.imf", "c.imf" });
+    defer list.deinit(gpa);
+    model.playlist = &list;
     model.can_playlist_prev = true;
     model.can_playlist_next = true;
     var screen = try vaxis.Screen.init(gpa, .{ .cols = 160, .rows = 25, .x_pixel = 0, .y_pixel = 0 });
@@ -1622,8 +1618,9 @@ test "browse playlist and theme footer clicks navigate and activate the selected
     var model = try Model.init(gpa, &br, .{ .info = .{ .format_name = "IMF", .visualizer = "stream" }, .filename = "a.imf" });
     defer model.deinit();
     const entries = [_][]const u8{ "a.imf", "b.imf", "c.imf" };
-    model.playlist_entries = &entries;
-    model.playlist_count = entries.len;
+    var list = try playlist.Playlist.fromPaths(gpa, &entries);
+    defer list.deinit(gpa);
+    model.playlist = &list;
     model.browse.path = try gpa.dupe(u8, "music");
     model.browse.entries = try gpa.alloc(browse.Entry, entries.len);
     for (model.browse.entries, entries) |*entry, name| entry.* = .{ .name = try gpa.dupe(u8, name), .kind = .music };

@@ -13,7 +13,7 @@ const cp437 = @import("../cp437.zig");
 pub const format_name = "KSM";
 pub const extensions = &.{".ksm"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 pub const format = fmt.Format.init(@This());
 
 const tick_rate = 240;
@@ -208,7 +208,7 @@ const Source = struct {
     fn reset(self: *Source, chip: fmt.Chip) void {
         self.drumstat = if (self.trchan[11] != 0) 0x20 else 0;
         self.numchans = if (self.trchan[11] != 0) 6 else 9;
-        chip.writeReg(1, 0x20);
+        fm.enableWaveSelect(chip);
         chip.writeReg(4, 0);
         chip.writeReg(8, 0);
         chip.writeReg(0xbd, self.drumstat);
@@ -394,72 +394,48 @@ const Source = struct {
     }
 
     pub fn sequenceView(self: *Source) view.SequenceView {
-        return .{ .ctx = self, .kind = .linear_midi, .track_count = 16, .channel_count = 16, .tick_rate = tick_rate, .length_ticks = self.eventTick(self.notes.len - 1), .track = track, .eventsInRange = eventsInRange, .eventAt = eventAt, .event_count = @intCast(self.notes.len) };
+        return .init(self, .{ .kind = .linear_midi, .track_count = 16, .channel_count = 16, .tick_rate = tick_rate, .length_ticks = self.eventTick(self.notes.len - 1), .event_count = @intCast(self.notes.len) });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = 16, .get = instrument };
+        return .init(self, .{
+            .count = 16,
+        });
     }
 
     pub fn deinit(self: *Source, gpa: std.mem.Allocator) void {
         gpa.free(self.notes);
         gpa.destroy(self);
     }
+
+    pub fn trackAt(self: *Source, index: u16) view.SequenceTrack {
+        if (index >= 16) return .{};
+        const drum = index >= 11 and self.trchan[11] != 0;
+        return .{ .name = self.tracks[index].name.slice(), .channel = @intCast(index), .program = index, .kind = if (drum) .drum else .melodic, .in_use = self.used[index] };
+    }
+
+    pub fn eventAt(self: *Source, index: u32) view.SequenceEvent {
+        if (index >= self.notes.len) return .{};
+        const note: Note = .{ .word = self.notes[index] };
+        const velocity: u8 = switch (note.kind()) {
+            0 => 0,
+            1 => 100,
+            2 => 80,
+            3 => 120,
+        };
+        return .{ .tick = self.eventTick(index), .instr_index = index, .track = note.track(), .channel = note.track(), .kind = if (note.kind() == 0) .note_off else .note_on, .payload = .{ .note = .{ .note = note.midi(), .velocity = velocity } } };
+    }
+
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
+        if (index >= 16) return .{};
+        const r = self.tracks[index].regs;
+        return .{ .name = self.tracks[index].name.slice(), .patch = .{ .opl_2op = .{
+            .ops = .{ fmt.operatorParams(r[5], r[6], r[7], r[8], r[9]), fmt.operatorParams(r[0], r[1], r[2], r[3], r[4]), .{}, .{} },
+            .feedback = @truncate(r[10] >> 1),
+            .additive = r[10] & 1 != 0,
+        } } };
+    }
 };
-
-fn source(ptr: *anyopaque) *Source {
-    return @ptrCast(@alignCast(ptr));
-}
-
-fn track(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self = source(ptr);
-    if (index >= 16) return .{};
-    const drum = index >= 11 and self.trchan[11] != 0;
-    return .{ .name = self.tracks[index].name.slice(), .channel = @intCast(index), .program = index, .kind = if (drum) .drum else .melodic, .in_use = self.used[index] };
-}
-
-fn instrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self = source(ptr);
-    if (index >= 16) return .{};
-    const r = self.tracks[index].regs;
-    return .{ .name = self.tracks[index].name.slice(), .patch = .{ .opl_2op = .{
-        .ops = .{ fmt.operatorParams(r[5], r[6], r[7], r[8], r[9]), fmt.operatorParams(r[0], r[1], r[2], r[3], r[4]), .{}, .{} },
-        .feedback = @truncate(r[10] >> 1),
-        .additive = r[10] & 1 != 0,
-    } } };
-}
-
-fn eventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self = source(ptr);
-    if (index >= self.notes.len) return .{};
-    const note: Note = .{ .word = self.notes[index] };
-    const velocity: u8 = switch (note.kind()) {
-        0 => 0,
-        1 => 100,
-        2 => 80,
-        3 => 120,
-    };
-    return .{ .tick = self.eventTick(index), .instr_index = index, .track = note.track(), .channel = note.track(), .kind = if (note.kind() == 0) .note_off else .note_on, .payload = .{ .note = .{ .note = note.midi(), .velocity = velocity } } };
-}
-
-fn eventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self = source(ptr);
-    var lo: usize = 0;
-    var hi = self.notes.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (self.eventTick(mid) < tick0) lo = mid + 1 else hi = mid;
-    }
-    var range = view.EventRange{};
-    while (lo < self.notes.len and self.eventTick(lo) < tick1) : (lo += 1) {
-        if (range.written < dest.len) {
-            dest[range.written] = eventAt(ptr, @intCast(lo));
-            range.written += 1;
-        }
-        range.total_in_range += 1;
-    }
-    return range;
-}
 
 pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fmt.MusicSource {
     const count = noteCount(data) orelse return error.InvalidKsm;

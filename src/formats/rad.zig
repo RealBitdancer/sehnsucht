@@ -14,9 +14,10 @@ const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
 
 pub const format_name = "RAD";
+pub const invalid_file = fmt.invalidFile(error.InvalidRad, format_name);
 pub const extensions = &.{".rad"};
 pub const visualizer_name = "tracker";
-pub const view_caps = view.ViewCaps{ .pattern = true, .order = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(RadSource);
 
 const rad_columns = [_]view.ColumnId{ .note, .instrument, .effect, .extra };
 const rad_cell_template = view.CellTemplate{ .width = 12, .note_w = 3, .inst_w = 2, .fx_w = 3, .extra_w = 1 };
@@ -29,8 +30,6 @@ const max_instruments = 127;
 const max_patterns_v1 = 32;
 const max_patterns = 100;
 const max_order = 128;
-
-const note_fnum = [_]u16{ 0x16b, 0x181, 0x198, 0x1b0, 0x1ca, 0x1e5, 0x202, 0x220, 0x241, 0x263, 0x287, 0x2ae };
 
 const op_offsets = [_][2]u8{
     .{ 0x03, 0x00 },
@@ -253,7 +252,7 @@ const RadSource = struct {
             }
         }
         if (note == 0 or note > 12) return;
-        const freq = note_fnum[note - 1];
+        const freq = view.standard_fnum_notes[note - 1];
         cs.curr_freq = freq;
         cs.curr_octave = octave;
         if (cs.key_on) {
@@ -345,7 +344,7 @@ const RadSource = struct {
         if (effect == @backingInt(Effect.tone_slide)) {
             if (note >= 1 and note <= 12) {
                 fx.tone_slide_oct = octave;
-                fx.tone_slide_freq = note_fnum[note - 1];
+                fx.tone_slide_freq = view.standard_fnum_notes[note - 1];
             }
             if (param != 0) fx.tone_slide_speed = param;
             self.getSlideDir(ch, fx);
@@ -574,7 +573,7 @@ const RadSource = struct {
             .title = self.description,
             .title_embedded = self.title_embedded,
             .format_name = "RAD",
-            .opl3 = self.version >= 2,
+            .chip = if (self.version >= 2) .opl3 else .opl2,
             .system = if (self.version >= 2) "OPL3" else "OPL2",
             .loop = true,
         };
@@ -602,8 +601,7 @@ const RadSource = struct {
     }
 
     pub fn patternView(self: *RadSource) view.PatternView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .grid = .shared_pattern,
             .occupancy = .independent,
             .columns = &rad_columns,
@@ -612,38 +610,29 @@ const RadSource = struct {
             .channels = channels,
             .rows_per_pattern = rows_per_pattern,
             .num_patterns = self.num_patterns,
-            .cell = viewCell,
-            .effectLexicon = radLexicon,
-            .channelInfo = channelInfo,
-        };
+        });
     }
 
-    fn channelInfo(ptr: *anyopaque, channel: u16) view.ChannelInfo {
-        const self: *RadSource = @ptrCast(@alignCast(ptr));
+    pub fn channelInfo(self: *RadSource, channel: u16) view.ChannelInfo {
         if (channel >= channels) return .{};
         const offset = self.channelOffset(@intCast(channel));
         return .{ .opl_voice = @intCast((offset & 15) + (offset >> 8) * 9) };
     }
 
     pub fn orderView(self: *RadSource) view.OrderView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .len = @intCast(self.view_order.len),
             .kind = .shared_index,
-            .entry = radOrder,
-        };
+        });
     }
 
     pub fn instrumentBank(self: *RadSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = @as(u16, self.instrument_count) + 1,
-            .get = radInstrument,
-        };
+        });
     }
 
-    fn viewCell(ptr: *anyopaque, pattern: u16, row: u16, chan: u16) view.Cell {
-        const self: *RadSource = @ptrCast(@alignCast(ptr));
+    pub fn cellAt(self: *RadSource, pattern: u16, row: u16, chan: u16) view.Cell {
         if (pattern >= self.num_patterns or row >= rows_per_pattern or chan >= channels)
             return .{};
         const cell = self.view_cells[
@@ -662,8 +651,7 @@ const RadSource = struct {
         return out;
     }
 
-    fn radOrder(ptr: *anyopaque, index: u16) view.OrderEntry {
-        const self: *RadSource = @ptrCast(@alignCast(ptr));
+    pub fn orderEntry(self: *RadSource, index: u16) view.OrderEntry {
         if (index >= self.view_order.len) return .{ .kind = .end };
         const entry = self.view_order[index];
         const pat: u16 = entry & 0x7f;
@@ -671,9 +659,8 @@ const RadSource = struct {
         return .{ .kind = .pattern, .pattern = pat };
     }
 
-    fn radInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
+    pub fn instrumentAt(self: *RadSource, index: u16) view.InstrumentInfo {
         if (index == 0 or index > 255) return .{};
-        const self: *RadSource = @ptrCast(@alignCast(ptr));
         if (index == 0 or index > self.instrument_count) return .{};
         const slot = &self.instruments[index - 1];
         const midi = slot.algorithm >= 7;
@@ -707,7 +694,7 @@ const RadSource = struct {
         };
     }
 
-    fn radLexicon(_: *anyopaque, cmd: u8, _: u16) view.EffectDesc {
+    pub fn effectLexicon(_: *RadSource, cmd: u8, _: u16) view.EffectDesc {
         const letter: ?u8 = switch (cmd) {
             1 => '1',
             2 => '2',
@@ -1223,7 +1210,7 @@ test "rad v2 pattern reports opl3 and is audible" {
     })).?;
     defer src.deinit(gpa);
 
-    try std.testing.expect(src.info().opl3);
+    try std.testing.expect(src.info().chip == .opl3);
     var peak: u32 = 0;
     var steps: u32 = 0;
     while (steps < 50) : (steps += 1) {

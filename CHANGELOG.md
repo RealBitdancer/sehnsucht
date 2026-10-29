@@ -2,6 +2,52 @@
 
 All notable changes to this project are documented here.
 
+## [0.4.0] - 2026-12-11
+
+This release adds 21 [format families][formats-040], bringing the total to 44.
+
+### Added
+
+- Sequence playback for AdLib MUS (including IMPlay), EdLib D00, HERAD
+  and Note Sequencer.
+- Tracker playback for Adlib Tracker 1.0, AMUSIC (including XMS-Tracker),
+  Beni Tracker, BoomTracker, DeFy, Digital-FM, Easy AdLib, Faust Music
+  Creator, FM-Kingtracker, Master Tracker, MKJamz, Mlat, MPU-401 Trakker,
+  Scream Tracker 3 (AdLib), Surprise! Adlib Tracker and Twin TrackPlayer.
+- Stream playback for Ultima VI.
+- Toxic and Halloween themes.
+- 24 [remote playlists][playlists-040] with 736 entries.
+- Support for nested ZIP archives in remote playlists.
+
+### Changed
+
+- Builds now require Zig 0.17.1 and use opal-zig 4.0.0-1 and libvaxis
+  `efd73a30c6`.
+- The Bitdance playlist covers all 44 format families and all eight themes.
+- The playlist labels `.m` and `.sng` files as `M` and `SNG`.
+- `--help` lists all extensions and explains nested ZIP paths and D00 subsongs.
+- Nine Protracker formats calculate duration without reloading the song.
+- A2M, A2T and Ultima VI share an LZW decoder.
+- Live views use triple buffering. Spectrum calculations reuse coefficients.
+
+### Fixed
+
+- OPL3 mode switching, four-operator playback and panning in OPL captures.
+- Playback and seeking now include the final interval before a song loops
+  or the playlist advances.
+- Shuffle skips failed tracks and avoids immediate repeats when possible.
+  Only tracks that start playing count as played.
+- Jumping to an untagged track preserves the current theme.
+- The player reloads the file if a decoder rejects a track or subsong
+  switch.
+- Corrected tracker volume levels, effect displays and empty patterns.
+- Fixed timing, jumps, arpeggios and effect handling in several trackers.
+- Note Sequencer applies volume to the correct operators.
+- Improved handling of damaged songs and instrument banks.
+
+[formats-040]: https://github.com/RealBitdancer/sehnsucht/blob/v0.4.0/doc/supported-formats.md
+[playlists-040]: https://github.com/RealBitdancer/sehnsucht/blob/v0.4.0/playlists/playlists.md
+
 ## [0.3.0] - 2026-10-27
 
 Twelve new decoder families, three themes, a Sequence visualizer, shared

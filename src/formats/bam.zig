@@ -7,46 +7,26 @@ const std = @import("std");
 const opal = @import("opal");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
 
 pub const format_name = "BAM";
+pub const invalid_file = fmt.invalidFile(error.InvalidBam, format_name);
 pub const extensions = &.{".bam"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(BamSource);
 
 const magic = "CBMF";
 const tick_hz: u32 = 25;
 const max_voices = 9;
 const max_slots = 16;
-const patch_bytes = 11;
-
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
+const patch_bytes = @sizeOf(fm.SbiPatch);
 
 const Reg = struct {
-    const waveform_select: u16 = 0x01;
-    const char_base: u16 = 0x20;
-    const level_base: u16 = 0x40;
-    const ad_base: u16 = 0x60;
-    const sr_base: u16 = 0x80;
     const fnum_lo: u16 = 0xa0;
     const key_block: u16 = 0xb0;
-    const feedback: u16 = 0xc0;
-    const wave_base: u16 = 0xe0;
     const key_on: u8 = 0x20;
-};
-
-const op_regs = [_]u16{
-    Reg.char_base,
-    Reg.char_base + 3,
-    Reg.level_base,
-    Reg.level_base + 3,
-    Reg.ad_base,
-    Reg.ad_base + 3,
-    Reg.sr_base,
-    Reg.sr_base + 3,
-    Reg.wave_base,
-    Reg.wave_base + 3,
 };
 
 const note_freq = [128]u16{
@@ -63,33 +43,7 @@ const note_freq = [128]u16{
     8191, 8191, 8191, 8191, 8191, 8191, 8191, 8191,
 };
 
-const Patch = extern struct {
-    mod_char: u8,
-    car_char: u8,
-    mod_level: u8,
-    car_level: u8,
-    mod_ad: u8,
-    car_ad: u8,
-    mod_sr: u8,
-    car_sr: u8,
-    mod_wave: u8,
-    car_wave: u8,
-    feedback: u8,
-
-    comptime {
-        if (@sizeOf(Patch) != patch_bytes) @compileError("SBI patch must be 11 bytes");
-    }
-
-    fn apply(self: Patch, chip: fmt.Chip, voice: u4) void {
-        if (@as(u8, voice) >= max_voices) return;
-        const off = op_offset[voice];
-        const bytes = std.mem.asBytes(&self);
-        for (op_regs, bytes[0..op_regs.len]) |reg, val| {
-            chip.writeReg(reg + off, val);
-        }
-        chip.writeReg(Reg.feedback + voice, self.feedback);
-    }
-};
+const Patch = fm.SbiPatch;
 
 const Jump = union(enum) {
     leave,
@@ -286,8 +240,8 @@ const BamSource = struct {
                 .start_note => |n| self.keyOn(chip, n.voice, n.freq),
                 .stop_note => |voice| self.keyOff(chip, voice),
                 .set_instrument => |ins| {
-                    ins.patch.apply(chip, ins.voice);
                     if (ins.voice < max_voices) {
+                        ins.patch.apply(chip, ins.voice);
                         const program = self.events[self.current_event].payload.program;
                         self.programs[ins.voice] = program;
                         self.last_instrument = program;
@@ -318,7 +272,6 @@ const BamSource = struct {
     pub fn info(self: *BamSource) fmt.TrackInfo {
         return .{
             .format_name = "BAM",
-            .opl3 = false,
             .system = "OPL2",
             .loop = self.loop,
         };
@@ -343,7 +296,9 @@ const BamSource = struct {
     }
 
     pub fn instrumentBank(self: *BamSource) view.InstrumentBank {
-        return .{ .ctx = self, .count = @intCast(self.instruments.len), .get = bamInstrument };
+        return .init(self, .{
+            .count = @intCast(self.instruments.len),
+        });
     }
 
     pub fn sequenceState(self: *BamSource) view.SequenceStateBank {
@@ -360,21 +315,16 @@ const BamSource = struct {
     }
 
     pub fn sequenceView(self: *BamSource) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .event_stream,
             .position_unit = .event_index,
             .track_count = max_voices,
             .channel_count = max_voices,
             .tick_rate = tick_hz,
             .length_ticks = if (self.events.len == 0) 0 else self.events[self.events.len - 1].tick,
-            .track = bamTrack,
-            .eventAt = bamEventAt,
-            .labelTable = bamLabelTable,
             .event_count = @intCast(self.events.len),
             .marker_count = @intCast(self.markers.len),
-            .markerAt = bamMarkerAt,
-        };
+        });
     }
 
     pub fn deinit(self: *BamSource, gpa: std.mem.Allocator) void {
@@ -384,49 +334,34 @@ const BamSource = struct {
         gpa.free(self.song);
         gpa.destroy(self);
     }
+
+    pub fn instrumentAt(self: *BamSource, index: u16) view.InstrumentInfo {
+        if (index >= self.instruments.len) return .{};
+        return .{ .patch = .{ .opl_2op = self.instruments[index].oplPatch() } };
+    }
+
+    pub fn trackAt(self: *BamSource, index: u16) view.SequenceTrack {
+        if (index >= max_voices) return .{};
+        return .{
+            .channel = @intCast(index),
+            .in_use = self.used_voices[index],
+        };
+    }
+
+    pub fn eventAt(self: *BamSource, index: u32) view.SequenceEvent {
+        if (index >= self.events.len) return .{};
+        return self.events[index];
+    }
+
+    pub fn labelTable(self: *BamSource, label: u16) u32 {
+        if (label >= max_slots) return std.math.maxInt(u32);
+        return self.label_at[label];
+    }
+
+    pub fn markerAt(self: *BamSource, index: u32) view.SequenceMarker {
+        return if (index < self.markers.len) self.markers[index] else .{};
+    }
 };
-
-fn bamTrack(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self: *BamSource = @ptrCast(@alignCast(ptr));
-    if (index >= max_voices) return .{};
-    return .{
-        .channel = @intCast(index),
-        .in_use = self.used_voices[index],
-    };
-}
-
-fn bamInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *BamSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.instruments.len) return .{};
-    const p = self.instruments[index];
-    return .{ .patch = .{ .opl_2op = .{
-        .ops = .{
-            fmt.operatorParams(p.mod_char, p.mod_level, p.mod_ad, p.mod_sr, p.mod_wave),
-            fmt.operatorParams(p.car_char, p.car_level, p.car_ad, p.car_sr, p.car_wave),
-            .{},
-            .{},
-        },
-        .feedback = @truncate(p.feedback >> 1),
-        .additive = p.feedback & 1 != 0,
-    } } };
-}
-
-fn bamEventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self: *BamSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.events.len) return .{};
-    return self.events[index];
-}
-
-fn bamMarkerAt(ptr: *anyopaque, index: u32) view.SequenceMarker {
-    const self: *BamSource = @ptrCast(@alignCast(ptr));
-    return if (index < self.markers.len) self.markers[index] else .{};
-}
-
-fn bamLabelTable(ptr: *anyopaque, label: u16) u32 {
-    const self: *BamSource = @ptrCast(@alignCast(ptr));
-    if (label >= max_slots) return std.math.maxInt(u32);
-    return self.label_at[label];
-}
 
 fn indexBam(gpa: std.mem.Allocator, song: []const u8) !struct {
     events: []view.SequenceEvent,
@@ -595,7 +530,7 @@ pub fn load(
         .label_at = indexed.label_at,
     };
 
-    ctx.chip.writeReg(Reg.waveform_select, 0x20);
+    fm.enableWaveSelect(ctx.chip);
     ctx.chip.flush();
     return fmt.MusicSource.init(src, visualizer_name);
 }

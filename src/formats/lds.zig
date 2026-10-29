@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "LDS";
+pub const invalid_file = fmt.invalidFile(error.InvalidLds, format_name);
 pub const extensions = &.{ ".lds", ".ld0" };
 pub const visualizer_name = "tracker";
-pub const view_caps = view.ViewCaps{ .pattern = true, .order = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(LdsSource);
 
 const lds_columns = [_]view.ColumnId{ .note, .instrument, .effect };
 const lds_cell_template = view.CellTemplate{ .width = 11, .note_w = 3, .inst_w = 2, .fx_w = 4 };
@@ -40,8 +42,6 @@ const semitone_fnums = blk: {
     for (&notes, 0..) |*note, k| note.* = frequency[k * 16];
     break :blk notes;
 };
-
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
 
 const Reg = struct {
     const waveform_select: u16 = 0x01;
@@ -508,7 +508,7 @@ const LdsSource = struct {
         }
     }
 
-    fn writeOp(self: *LdsSource, chip: fmt.Chip, off: u8, op: Op, level: u8) void {
+    fn writeOp(self: *LdsSource, chip: fmt.Chip, off: u16, op: Op, level: u8) void {
         self.put(chip, Reg.char + off, op.misc);
         self.put(chip, Reg.level + off, level);
         self.put(chip, Reg.ad + off, op.ad);
@@ -547,7 +547,7 @@ const LdsSource = struct {
             return;
         }
 
-        const off = op_offset[chan];
+        const off = fm.operator_offsets[chan];
         const use_next = v.next_vol != 0;
         v.mod_vol = if (!use_next or !patch.additive())
             patch.mod.vol
@@ -742,7 +742,7 @@ const LdsSource = struct {
     }
 
     fn applyLevels(self: *LdsSource, chip: fmt.Chip, chan: u8, v: *Voice) void {
-        const off = op_offset[chan];
+        const off = fm.operator_offsets[chan];
         const additive = self.regs[Reg.feedback + chan] & 1 != 0;
 
         switch (tremoloLevel(&v.mod_trem, v.mod_vol)) {
@@ -843,7 +843,7 @@ const LdsSource = struct {
         self.put(chip, Reg.rhythm, self.header.rhythm);
         for (0..voices) |i| {
             const chan: u8 = @intCast(i);
-            const off = op_offset[chan];
+            const off = fm.operator_offsets[chan];
             const silent = [_]struct { u16, u8 }{
                 .{ Reg.char + off, 0 },
                 .{ Reg.char + off + 3, 0 },
@@ -883,7 +883,6 @@ const LdsSource = struct {
     pub fn info(self: *LdsSource) fmt.TrackInfo {
         return .{
             .format_name = self.format_name,
-            .opl3 = false,
             .system = "OPL2",
             .loop = self.loops,
         };
@@ -914,8 +913,7 @@ const LdsSource = struct {
     }
 
     pub fn patternView(self: *LdsSource) view.PatternView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .grid = .per_channel_stream,
             .occupancy = .packed_event,
             .fnum_notes = &semitone_fnums,
@@ -926,27 +924,20 @@ const LdsSource = struct {
             .channels = voices,
             .rows_per_pattern = self.header.rows,
             .num_patterns = @intCast(self.view_order.len),
-            .cell = viewCell,
-        };
+        });
     }
 
     pub fn orderView(self: *LdsSource) view.OrderView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .len = @intCast(self.view_order.len),
             .kind = .per_channel,
-            .entry = ldsOrder,
-            .channelRef = ldsChannelRef,
-        };
+        });
     }
 
     pub fn instrumentBank(self: *LdsSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = @intCast(self.patches.len),
-            .get = ldsInstrument,
-            .macroStep = ldsMacroStep,
-        };
+        });
     }
 
     pub fn deinit(self: *LdsSource, gpa: std.mem.Allocator) void {
@@ -957,93 +948,88 @@ const LdsSource = struct {
         gpa.free(self.display);
         gpa.destroy(self);
     }
-};
 
-fn viewCell(ptr: *anyopaque, pattern: u16, row: u16, chan: u16) view.Cell {
-    const self: *LdsSource = @ptrCast(@alignCast(ptr));
-    if (pattern >= self.view_order.len or row >= self.header.rows or chan >= voices)
-        return .{};
-    const cell = self.display[
-        (@as(usize, pattern) * voices + chan) * self.header.rows + row
-    ];
-    return switch (cell.tag) {
-        1 => .{
-            .note = .{ .pitch = .{ .semitone = cell.a, .octave = cell.b } },
-            .instrument = cell.c,
-        },
-        2 => .{ .note = .off },
-        3 => .{ .effects = .{ .{ .cmd = cell.a, .param = cell.b }, .{} } },
-        else => .{},
-    };
-}
-
-fn ldsOrder(ptr: *anyopaque, index: u16) view.OrderEntry {
-    const self: *LdsSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.view_order.len) return .{ .kind = .end };
-    return .{ .kind = .pattern, .pattern = index };
-}
-
-fn ldsChannelRef(ptr: *anyopaque, index: u16, chan: u16) view.ChannelRef {
-    const self: *LdsSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.view_order.len or chan >= voices) return .{};
-    const s = self.slots[@as(usize, index) * voices + chan];
-    return .{
-        .start = s.start,
-        .pattern = index,
-        .transpose = signExtend7(s.transpose),
-        .target = if (s.transpose & 0x80 != 0) .instrument else .note,
-    };
-}
-
-fn ldsInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    if (index > 255) return .{};
-    const self: *LdsSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.patches.len) return .{};
-    const p = self.patches[index];
-    var result: view.InstrumentInfo = .{
-        .patch = .{ .opl_2op = .{
-            .ops = .{
-                fmt.operatorParams(p.mod.misc, p.oplLevel(.mod), p.mod.ad, p.mod.sr, p.mod.wave),
-                fmt.operatorParams(p.car.misc, p.oplLevel(.car), p.car.ad, p.car.sr, p.car.wave),
-                .{},
-                .{},
+    pub fn cellAt(self: *LdsSource, pattern: u16, row: u16, chan: u16) view.Cell {
+        if (pattern >= self.view_order.len or row >= self.header.rows or chan >= voices)
+            return .{};
+        const cell = self.display[
+            (@as(usize, pattern) * voices + chan) * self.header.rows + row
+        ];
+        return switch (cell.tag) {
+            1 => .{
+                .note = .{ .pitch = .{ .semitone = cell.a, .octave = cell.b } },
+                .instrument = cell.c,
             },
-            .op_count = 2,
-            .feedback = @truncate((p.feedback >> 1) & 7),
-            .additive = p.additive(),
-            .fine_tune = @bitCast(p.finetune),
-        } },
-        .macros = .{
-            .arpeggio_len = @min(p.arpeggio & 15, p.arp.len),
-            .arpeggio_speed = p.arpeggio >> 4,
-        },
-    };
-    if (p.vibrato != 0) {
-        result.macros.vibrato_len = vib_steps;
-        result.macros.vibrato_speed = vibSpeed(p.vibrato);
-        result.macros.vibrato_delay = p.vib_delay;
+            2 => .{ .note = .off },
+            3 => .{ .effects = .{ .{ .cmd = cell.a, .param = cell.b }, .{} } },
+            else => .{},
+        };
     }
-    return result;
-}
 
-fn ldsMacroStep(ptr: *anyopaque, index: u16, kind: view.MacroKind, step: u16) view.MacroStep {
-    const self: *LdsSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.patches.len) return .{};
-    const p = self.patches[index];
-    switch (kind) {
-        .fmreg => return .{},
-        .arpeggio => {
-            if (step >= @min(p.arpeggio & 15, p.arp.len)) return .{};
-            return .{ .empty = false, .arp_note = p.arp[step] };
-        },
-        .vibrato => {
-            if (p.vibrato == 0 or step >= vib_steps) return .{};
-            const phase: u8 = @intCast(step);
-            const swing: i8 = @intCast(vibSwing(phase, vibDepth(p.vibrato)));
-            return .{ .empty = false, .vib_delta = if (phase & 0x40 == 0) swing else -swing };
-        },
+    pub fn orderEntry(self: *LdsSource, index: u16) view.OrderEntry {
+        if (index >= self.view_order.len) return .{ .kind = .end };
+        return .{ .kind = .pattern, .pattern = index };
     }
-}
+
+    pub fn channelRef(self: *LdsSource, index: u16, chan: u16) view.ChannelRef {
+        if (index >= self.view_order.len or chan >= voices) return .{};
+        const s = self.slots[@as(usize, index) * voices + chan];
+        return .{
+            .start = s.start,
+            .pattern = index,
+            .transpose = signExtend7(s.transpose),
+            .target = if (s.transpose & 0x80 != 0) .instrument else .note,
+        };
+    }
+
+    pub fn instrumentAt(self: *LdsSource, index: u16) view.InstrumentInfo {
+        if (index > 255) return .{};
+        if (index >= self.patches.len) return .{};
+        const p = self.patches[index];
+        var result: view.InstrumentInfo = .{
+            .patch = .{ .opl_2op = .{
+                .ops = .{
+                    fmt.operatorParams(p.mod.misc, p.oplLevel(.mod), p.mod.ad, p.mod.sr, p.mod.wave),
+                    fmt.operatorParams(p.car.misc, p.oplLevel(.car), p.car.ad, p.car.sr, p.car.wave),
+                    .{},
+                    .{},
+                },
+                .op_count = 2,
+                .feedback = @truncate((p.feedback >> 1) & 7),
+                .additive = p.additive(),
+                .fine_tune = @bitCast(p.finetune),
+            } },
+            .macros = .{
+                .arpeggio_len = @min(p.arpeggio & 15, p.arp.len),
+                .arpeggio_speed = p.arpeggio >> 4,
+            },
+        };
+        if (p.vibrato != 0) {
+            result.macros.vibrato_len = vib_steps;
+            result.macros.vibrato_speed = vibSpeed(p.vibrato);
+            result.macros.vibrato_delay = p.vib_delay;
+        }
+        return result;
+    }
+
+    pub fn macroStep(self: *LdsSource, index: u16, kind: view.MacroKind, step_index: u16) view.MacroStep {
+        if (index >= self.patches.len) return .{};
+        const p = self.patches[index];
+        switch (kind) {
+            .fmreg => return .{},
+            .arpeggio => {
+                if (step_index >= @min(p.arpeggio & 15, p.arp.len)) return .{};
+                return .{ .empty = false, .arp_note = p.arp[step_index] };
+            },
+            .vibrato => {
+                if (p.vibrato == 0 or step_index >= vib_steps) return .{};
+                const phase: u8 = @intCast(step_index);
+                const swing: i8 = @intCast(vibSwing(phase, vibDepth(p.vibrato)));
+                return .{ .empty = false, .vib_delta = if (phase & 0x40 == 0) swing else -swing };
+            },
+        }
+    }
+};
 
 fn buildDisplay(
     gpa: std.mem.Allocator,

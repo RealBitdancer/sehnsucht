@@ -36,22 +36,16 @@ pub fn loadErrorLabel(err: anyerror) []const u8 {
         error.InvalidXmiLoop => "invalid XMI loop",
         error.InvalidXmiBranch => "invalid XMI branch offset",
         error.InvalidTrackIndex => "XMI archive has no sequences",
-        error.InvalidCmf => "invalid CMF file",
-        error.InvalidRad => "invalid RAD file",
-        error.InvalidA2m => "invalid A2M/A2T file",
+        error.InvalidMusBank => "invalid MUS timbre bank",
+        error.InvalidAdtrackBank => "invalid Adlib Tracker instrument file",
+        error.TooManyChannels => "more than nine tracker channels",
+        error.InvalidLzw => "invalid LZW compressed data",
         error.InvalidA2mChecksum => "A2M/A2T checksum mismatch",
         error.InvalidA2mCompression => "invalid A2M/A2T compressed data",
         error.UnsupportedA2mVersion => "unsupported A2M/A2T version",
-        error.InvalidRaw => "invalid RAW file",
-        error.InvalidBam => "invalid BAM file",
-        error.InvalidXsm => "invalid XSM file",
-        error.InvalidGot => "invalid GOT file",
-        error.InvalidSng => "invalid SNGPlay file",
-        error.InvalidJbm => "invalid JBM file",
-        error.InvalidWm => "invalid MusicV file",
-        error.InvalidLds => "invalid LDS file",
-        error.InvalidAdl => "invalid ADL file",
-        error.InvalidHsp => "invalid HSP file",
+        error.InvalidHeradCompression => "invalid HERAD compressed data",
+        error.NonOplS3m => "Scream Tracker 3 file has no AdLib music",
+        error.UnsupportedS3mPacking => "unsupported Scream Tracker 3 sample packing",
         error.AudioTNeedsSibling => "missing AudioT companion",
         error.AudioTNeedsDict => "missing AUDIODCT dictionary",
         error.BadAudioHed => "invalid AUDIOHED table",
@@ -88,7 +82,13 @@ pub fn loadErrorLabel(err: anyerror) []const u8 {
         error.OutOfMemory => "out of memory",
         error.MissingVisualizerData => "visualizer is missing required track data",
         error.UnknownVisualizer => "unknown visualizer",
-        else => @errorName(err),
+        else => {
+            for (@import("format.zig").formats) |f| {
+                const diagnostic = f.invalid_file orelse continue;
+                if (err == diagnostic.tag) return diagnostic.message;
+            }
+            return @errorName(err);
+        },
     };
 }
 
@@ -123,7 +123,18 @@ fn printStderr(io: Io, comptime fmt: []const u8, args: anytype) void {
 
 // --- tests -------------------------------------------------------------------
 
+test "loadErrorLabel distinguishes compressed data from song errors" {
+    try std.testing.expectEqualStrings("invalid HERAD compressed data", loadErrorLabel(error.InvalidHeradCompression));
+    try std.testing.expectEqualStrings("invalid LZW compressed data", loadErrorLabel(error.InvalidLzw));
+}
+
 test "loadErrorLabel gives the Y8950 VGM errors plain phrases" {
     try std.testing.expectEqualStrings("invalid Y8950 clock or output rate", loadErrorLabel(error.InvalidVgmClock));
     try std.testing.expectEqualStrings("invalid VGM sample memory block", loadErrorLabel(error.InvalidVgmDataBlock));
+}
+
+test "registered format errors retain their file names" {
+    try std.testing.expectEqualStrings("invalid AMUSIC file", loadErrorLabel(error.InvalidAmd));
+    try std.testing.expectEqualStrings("invalid HSP file", loadErrorLabel(error.InvalidHsp));
+    try std.testing.expectEqualStrings("invalid A2M/A2T file", loadErrorLabel(error.InvalidA2m));
 }

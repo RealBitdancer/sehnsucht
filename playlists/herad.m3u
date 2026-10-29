@@ -1,0 +1,68 @@
+#EXTM3U
+#PLAYLIST:HERAD
+# Music from Dune and KGB on Modland, plus HERAD files from AdPlug.
+
+#EXTINF:-1,Alarme (HERAD 2)
+https://adplug.github.io/library/files/HERAD-SDB.zip/Version-2/ALARME.SDB
+#EXTINF:-1,Detritus (HERAD 2)
+https://adplug.github.io/library/files/HERAD-SDB.zip/Version-2/DETRITUS.SDB
+#EXTINF:-1,Lenny (HERAD 2)
+https://adplug.github.io/library/files/HERAD-SDB.zip/Version-2/LENNY.SDB
+#EXTINF:-1,Maeva (HERAD 2)
+https://adplug.github.io/library/files/HERAD-SDB.zip/Version-2/MAEVA.SDB
+#EXTINF:-1,Newpaga (HA2)
+https://raw.githubusercontent.com/adplug/adplug/3d9457ac91121302a752577b2bf063b4aea202b8/test/testmus/NEWPAGA.HA2
+#EXTINF:-1,Newsan (HSQ)
+https://raw.githubusercontent.com/adplug/adplug/3d9457ac91121302a752577b2bf063b4aea202b8/test/testmus/NEWSAN.HSQ
+#EXTINF:-1,Paga (HERAD 2)
+https://adplug.github.io/library/files/HERAD-SDB.zip/Version-2/PAGA.SDB
+#EXTINF:-1,Savage (HSQ)
+https://raw.githubusercontent.com/adplug/adplug/3d9457ac91121302a752577b2bf063b4aea202b8/test/testmus/SAVAGE.HSQ
+#EXTINF:-1,Stephane Picq - Dune - Arrakis (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20arrakis.agd
+#EXTINF:-1,Stephane Picq - Dune - Arrakis (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20arrakis.sdb
+#EXTINF:-1,Stephane Picq - Dune - Bagdad (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20bagdad.agd
+#EXTINF:-1,Stephane Picq - Dune - Bagdad (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20bagdad.sdb
+#EXTINF:-1,Stephane Picq - Dune - Morning (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20morning.agd
+#EXTINF:-1,Stephane Picq - Dune - Morning (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20morning.sdb
+#EXTINF:-1,Stephane Picq - Dune - Sekence (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20sekence.agd
+#EXTINF:-1,Stephane Picq - Dune - Sekence (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20sekence.sdb
+#EXTINF:-1,Stephane Picq - Dune - Sietchm (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20sietchm.agd
+#EXTINF:-1,Stephane Picq - Dune - Sietchm (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20sietchm.sdb
+#EXTINF:-1,Stephane Picq - Dune - Warsong (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20warsong.agd
+#EXTINF:-1,Stephane Picq - Dune - Warsong (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20warsong.sdb
+#EXTINF:-1,Stephane Picq - Dune - Water (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20water.agd
+#EXTINF:-1,Stephane Picq - Dune - Water (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20water.sdb
+#EXTINF:-1,Stephane Picq - Dune - Wormintr (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20wormintr.agd
+#EXTINF:-1,Stephane Picq - Dune - Wormintr (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20wormintr.sdb
+#EXTINF:-1,Stephane Picq - Dune - Wormsuit (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20wormsuit.agd
+#EXTINF:-1,Stephane Picq - Dune - Wormsuit (SDB)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20wormsuit.sdb
+#EXTINF:-1,Stephane Picq - KGB - Burokrat (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20burokrat.sqx
+#EXTINF:-1,Stephane Picq - KGB - Gorbi2 (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20gorbi2.sqx
+#EXTINF:-1,Stephane Picq - KGB - Goulag (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20goulag.sqx
+#EXTINF:-1,Stephane Picq - KGB - Kursk (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20kursk.sqx
+#EXTINF:-1,Stephane Picq - KGB - Machine (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20machine.sqx
+#EXTINF:-1,Stephane Picq - KGB - Paradise (SQX)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/kgb%20-%20paradise.sqx

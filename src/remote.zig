@@ -104,41 +104,84 @@ const zip_cache_cap = 4;
 
 pub const ArchiveCache = struct {
     mutex: Io.Mutex = .init,
-    entries: std.ArrayList(Entry) = .empty,
+    entries: [zip_cache_cap]?*Entry = @splat(null),
+    next_id: u64 = 1,
 
-    const Entry = struct { key: []u8, blob: []const u8, failure: ?anyerror = null };
+    const Blob = error{StreamTooLong}![]const u8;
+
+    const Entry = struct {
+        id: u64,
+        parent: u64,
+        key: []const u8,
+        blob: Blob,
+        refs: std.atomic.Value(usize) = .init(1),
+
+        fn retain(self: *Entry) *Entry {
+            _ = self.refs.fetchAdd(1, .monotonic);
+            return self;
+        }
+
+        fn release(self: *Entry, gpa: std.mem.Allocator) void {
+            if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+            gpa.free(self.key);
+            gpa.free(self.blob catch &.{});
+            gpa.destroy(self);
+        }
+    };
 
     pub fn deinit(self: *ArchiveCache, gpa: std.mem.Allocator) void {
-        for (self.entries.items) |entry| {
-            gpa.free(entry.key);
-            gpa.free(entry.blob);
-        }
-        self.entries.deinit(gpa);
+        for (self.entries) |slot| if (slot) |entry| entry.release(gpa);
     }
 
-    fn find(self: *const ArchiveCache, key: []const u8) ?Entry {
-        for (self.entries.items) |entry| {
-            if (std.mem.eql(u8, entry.key, key)) return entry;
+    fn find(self: *const ArchiveCache, parent: u64, key: []const u8) ?*Entry {
+        for (self.entries) |slot| {
+            const entry = slot orelse continue;
+            if (entry.parent == parent and std.mem.eql(u8, entry.key, key)) return entry;
         }
         return null;
     }
 
-    fn put(self: *ArchiveCache, gpa: std.mem.Allocator, io: Io, key: []const u8, blob: []const u8, failure: ?anyerror) !void {
+    fn open(
+        self: *ArchiveCache,
+        gpa: std.mem.Allocator,
+        io: Io,
+        parent: ?*const Entry,
+        key: []const u8,
+        abort: ?*const std.atomic.Value(bool),
+    ) !*Entry {
+        const parent_id = if (parent) |outer| outer.id else 0;
+        {
+            try self.mutex.lock(io);
+            defer self.mutex.unlock(io);
+            if (self.find(parent_id, key)) |hit| return hit.retain();
+        }
+
+        const entry = try gpa.create(Entry);
+        errdefer gpa.destroy(entry);
+        const name = try gpa.dupe(u8, key);
+        errdefer gpa.free(name);
+        const blob: Blob = if (parent) |outer|
+            try extractSingle(gpa, try outer.blob, key)
+        else
+            readDirect(gpa, io, key, abort) catch |err| switch (err) {
+                error.StreamTooLong => error.StreamTooLong,
+                else => return err,
+            };
+        entry.* = .{ .id = 0, .parent = parent_id, .key = name, .blob = blob };
+        errdefer gpa.free(blob catch &.{});
+
         try self.mutex.lock(io);
         defer self.mutex.unlock(io);
-        if (self.find(key) != null) {
-            gpa.free(blob);
-            return;
+        if (self.find(parent_id, key)) |hit| {
+            entry.release(gpa);
+            return hit.retain();
         }
-        const k = try gpa.dupe(u8, key);
-        errdefer gpa.free(k);
-        try self.entries.ensureUnusedCapacity(gpa, 1);
-        if (self.entries.items.len >= zip_cache_cap) {
-            const oldest = self.entries.orderedRemove(0);
-            gpa.free(oldest.key);
-            gpa.free(oldest.blob);
-        }
-        self.entries.appendAssumeCapacity(.{ .key = k, .blob = blob, .failure = failure });
+        entry.id = self.next_id;
+        self.next_id += 1;
+        const slot = &self.entries[@intCast((entry.id - 1) % zip_cache_cap)];
+        if (slot.*) |evicted| evicted.release(gpa);
+        slot.* = entry;
+        return entry.retain();
     }
 };
 
@@ -182,24 +225,15 @@ fn readZipMember(
         defer gpa.free(blob);
         return extract(gpa, blob, parts.member);
     };
-    if (try cachedMember(gpa, io, c, parts)) |member| return member;
-    const blob = readDirect(gpa, io, parts.archive, abort) catch |err| {
-        if (err == error.StreamTooLong) c.put(gpa, io, parts.archive, "", err) catch {};
-        return err;
+    const outer = try c.open(gpa, io, null, parts.archive, abort);
+    defer outer.release(gpa);
+    return extractSingle(gpa, try outer.blob, parts.member) catch |err| {
+        if (err != error.ZipMemberNotFound) return err;
+        const inner = split(parts.member) orelse return err;
+        const archive = try c.open(gpa, io, outer, inner.archive, abort);
+        defer archive.release(gpa);
+        return extractSingle(gpa, try archive.blob, inner.member);
     };
-    c.put(gpa, io, parts.archive, blob, null) catch {
-        defer gpa.free(blob);
-        return extract(gpa, blob, parts.member);
-    };
-    return try cachedMember(gpa, io, c, parts) orelse error.ZipMemberNotFound;
-}
-
-fn cachedMember(gpa: std.mem.Allocator, io: Io, cache: *ArchiveCache, parts: ZipParts) !?[]u8 {
-    try cache.mutex.lock(io);
-    defer cache.mutex.unlock(io);
-    const entry = cache.find(parts.archive) orelse return null;
-    if (entry.failure) |err| return err;
-    return try extract(gpa, entry.blob, parts.member);
 }
 
 const ZipParts = struct {
@@ -225,6 +259,16 @@ fn findZipSep(path: []const u8) ?usize {
 }
 
 fn extract(gpa: std.mem.Allocator, zip: []const u8, member: []const u8) ![]u8 {
+    return extractSingle(gpa, zip, member) catch |err| {
+        if (err != error.ZipMemberNotFound) return err;
+        const inner = split(member) orelse return err;
+        const archive = try extractSingle(gpa, zip, inner.archive);
+        defer gpa.free(archive);
+        return extractSingle(gpa, archive, inner.member);
+    };
+}
+
+fn extractSingle(gpa: std.mem.Allocator, zip: []const u8, member: []const u8) ![]u8 {
     const rec = try findEndRecord(zip);
     if (rec.need_zip64()) return error.Zip64Unsupported;
     if (rec.disk_number != 0 or rec.central_directory_disk_number != 0)
@@ -276,16 +320,9 @@ const CdEntry = struct { hdr: std.zip.CentralDirectoryFileHeader };
 fn isBadMember(name: []const u8) bool {
     if (name.len == 0) return true;
     if (name[0] == '/' or name[0] == '\\') return true;
-    var it = std.mem.splitScalar(u8, name, '/');
-    while (it.next()) |part| {
-        if (part.len == 0) continue;
+    var parts = std.mem.splitAny(u8, name, "/\\");
+    while (parts.next()) |part| {
         if (std.mem.eql(u8, part, "..")) return true;
-        if (std.mem.findScalar(u8, part, '\\')) |_| {
-            var inner = std.mem.splitScalar(u8, part, '\\');
-            while (inner.next()) |p| {
-                if (std.mem.eql(u8, p, "..")) return true;
-            }
-        }
     }
     return false;
 }
@@ -610,6 +647,10 @@ test "split takes the first .zip/ as the archive boundary" {
 }
 
 fn testZip(gpa: std.mem.Allocator, method: std.zip.CompressionMethod, plain: []const u8) ![]u8 {
+    return testZipNamed(gpa, method, "music/song.wm", plain);
+}
+
+fn testZipNamed(gpa: std.mem.Allocator, method: std.zip.CompressionMethod, comptime name: []const u8, plain: []const u8) ![]u8 {
     var compressed = try Io.Writer.Allocating.initCapacity(gpa, 256);
     defer compressed.deinit();
     switch (method) {
@@ -623,7 +664,6 @@ fn testZip(gpa: std.mem.Allocator, method: std.zip.CompressionMethod, plain: []c
         else => unreachable,
     }
 
-    const name = "music/song.wm";
     const payload = compressed.written();
     const local = std.mem.zeroInit(std.zip.LocalFileHeader, .{
         .signature = std.zip.local_file_header_sig,
@@ -663,6 +703,26 @@ fn testZip(gpa: std.mem.Allocator, method: std.zip.CompressionMethod, plain: []c
     return zip.toOwnedSlice();
 }
 
+test "a playlist can address one nested zip and literal paths take priority" {
+    const gpa = std.testing.allocator;
+    const inner = try testZipNamed(gpa, .deflate, "track.sop", "music");
+    defer gpa.free(inner);
+    const outer = try testZipNamed(gpa, .store, "songs.zip", inner);
+    defer gpa.free(outer);
+    const track = try extract(gpa, outer, "songs.zip/track.sop");
+    defer gpa.free(track);
+    try std.testing.expectEqualStrings("music", track);
+    try std.testing.expectError(error.ZipBadFilename, extract(gpa, outer, "songs.zip/../track.sop"));
+    const third = try testZipNamed(gpa, .store, "outer.zip", outer);
+    defer gpa.free(third);
+    try std.testing.expectError(error.ZipMemberNotFound, extract(gpa, third, "outer.zip/songs.zip/track.sop"));
+    const literal = try testZipNamed(gpa, .store, "songs.zip/track.sop", "literal");
+    defer gpa.free(literal);
+    const direct = try extract(gpa, literal, "songs.zip/track.sop");
+    defer gpa.free(direct);
+    try std.testing.expectEqualStrings("literal", direct);
+}
+
 test "zip extracts stored and deflated members, including empty files" {
     const gpa = std.testing.allocator;
     for ([_]std.zip.CompressionMethod{ .store, .deflate }) |method| {
@@ -674,6 +734,40 @@ test "zip extracts stored and deflated members, including empty files" {
             try std.testing.expectEqualSlices(u8, plain, got);
         }
     }
+}
+
+test "nested zip reads share the inner archive and a reader can outlive eviction" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    const inner = try testZipNamed(gpa, .deflate, "track.sop", "music");
+    defer gpa.free(inner);
+    const outer = try testZipNamed(gpa, .deflate, "songs.zip", inner);
+    defer gpa.free(outer);
+    try dir.dir.writeFile(io, .{ .sub_path = "pack.zip", .data = outer });
+    const path = try gpa.print(".zig-cache/tmp/{s}/pack.zip", .{dir.sub_path});
+    defer gpa.free(path);
+    var cache: ArchiveCache = .{};
+    defer cache.deinit(gpa);
+    const parts: ZipParts = .{ .archive = path, .member = "songs.zip/track.sop" };
+    for (0..2) |_| {
+        const song = try readZipMember(gpa, io, parts, null, &cache);
+        defer gpa.free(song);
+        try std.testing.expectEqualStrings("music", song);
+    }
+    try std.testing.expectEqual(3, cache.next_id);
+    const held = try cache.open(gpa, io, null, path, null);
+    defer held.release(gpa);
+    for (0..zip_cache_cap) |i| {
+        const name = try gpa.print("{s}.{d}", .{ path, i });
+        defer gpa.free(name);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = inner });
+        const other = try cache.open(gpa, io, null, name, null);
+        other.release(gpa);
+    }
+    try std.testing.expect(cache.find(0, path) == null);
+    try std.testing.expectEqualSlices(u8, outer, try held.blob);
 }
 
 test "zip archives stay cached after a member lookup misses" {
@@ -689,7 +783,7 @@ test "zip archives stay cached after a member lookup misses" {
     var cache: ArchiveCache = .{};
     defer cache.deinit(gpa);
     try std.testing.expectError(error.ZipMemberNotFound, readZipMember(gpa, io, .{ .archive = archive, .member = "missing.wm" }, null, &cache));
-    try std.testing.expect(cache.find(archive) != null);
+    try std.testing.expect(cache.find(0, archive) != null);
     try dir.dir.deleteFile(io, "pack.zip");
     const got = try readZipMember(gpa, io, .{ .archive = archive, .member = "music/song.wm" }, null, &cache);
     defer gpa.free(got);
@@ -705,4 +799,5 @@ test "zip reports missing members and normalizes member paths" {
     try std.testing.expectEqualStrings("music data\n", got);
     try std.testing.expectError(error.ZipMemberNotFound, extract(gpa, zip, "missing.wm"));
     try std.testing.expectError(error.ZipBadFilename, extract(gpa, zip, "../song.wm"));
+    try std.testing.expectError(error.ZipBadFilename, extract(gpa, zip, "music/dir\\..\\song.wm"));
 }

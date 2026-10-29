@@ -28,9 +28,10 @@ to the repository. The replayer's license does not license the music files.
 4. At least one of the six track offsets points at a stream at or after byte
    0x20 and before `eof`.
 
-Wrong magic declines the file, so Ultima 6 `.m` is not claimed. A recognized
-header with no usable track returns `error.InvalidWm`. A file larger than
-65536 bytes is declined, matching AdPlug.
+When the signature is absent, the player checks `.m` files for the
+[Ultima VI](u6m.md) header. A recognized header with no usable track
+returns `error.InvalidWm`. A file larger than 65536 bytes is declined,
+matching AdPlug.
 
 ## File layout
 
@@ -99,8 +100,7 @@ channel. Feedback lives on `C0` and `C3` of the slot.
    counter byte in that copy. Song end restores the copy from the original.
 4. On load, enable NEW (`0x105` = `0x01`) first, then write `0x104` = `0x3F`
    (all six 4-operator pairs) and `0xBD` = `0x40` (tremolo and vibrato
-   depth). Opal ignores bank-1 registers other than `0x105` while NEW is
-   off, so pairing must come after that enable.
+   depth). With NEW off, a write to `0x104` goes to `0x004` in bank 0.
 5. Each voice starts with `wait` = 1, volume 10, expression 0, ties factor 0,
    C-register xlat index 3, and no instrument, as MUSICV_2.COM's channel init
    leaves them. A duration-1 note reached in a voice's first fetch never keys

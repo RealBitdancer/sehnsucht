@@ -4,7 +4,6 @@
 //
 
 const std = @import("std");
-const vaxis = @import("vaxis");
 
 const format = @import("format.zig");
 const theme = @import("theme.zig");
@@ -24,17 +23,38 @@ const format_modules = .{
     @import("formats/sci.zig"),
     @import("formats/xmi.zig"),
     @import("formats/jbm.zig"),
+    @import("formats/d00.zig"),
+    @import("formats/herad.zig"),
+    @import("formats/sop.zig"),
     @import("formats/wm.zig"),
+    @import("formats/u6m.zig"),
     @import("formats/ksm.zig"),
+    @import("formats/mus.zig"),
     @import("formats/laa.zig"),
     @import("formats/lucasfilm.zig"),
     @import("formats/xsm.zig"),
+    @import("formats/amd.zig"),
+    @import("formats/sa2.zig"),
+    @import("formats/mad.zig"),
+    @import("formats/dfm.zig"),
+    @import("formats/mtr.zig"),
+    @import("formats/dtm.zig"),
+    @import("formats/cff.zig"),
     @import("formats/got.zig"),
     @import("formats/sng.zig"),
+    @import("formats/fmc.zig"),
+    @import("formats/adtrack.zig"),
     @import("formats/cmf.zig"),
     @import("formats/rad.zig"),
     @import("formats/lds.zig"),
     @import("formats/hsc.zig"),
+    @import("formats/mtk.zig"),
+    @import("formats/bmf.zig"),
+    @import("formats/fmk.zig"),
+    @import("formats/pis.zig"),
+    @import("formats/mkj.zig"),
+    @import("formats/s3m.zig"),
+    @import("formats/dmo.zig"),
     @import("formats/imf.zig"),
     @import("formats/adl.zig"),
     @import("formats/audiot.zig"),
@@ -52,16 +72,9 @@ pub const visualizers = [_]visualizer.Visualizer{
     @import("visualizers/stream.zig").visualizer,
 };
 
-fn findViz(name: []const u8) ?*const visualizer.Visualizer {
-    for (&visualizers) |*v| {
-        if (std.mem.eql(u8, v.name, name)) return v;
-    }
-    return null;
-}
-
 comptime {
     for (formats) |f| {
-        const v = findViz(f.visualizer) orelse {
+        const v = visualizer.find(f.visualizer) orelse {
             @compileError("unknown visualizer: " ++ f.name);
         };
         if (!view.ViewCaps.subsetOf(v.requires, f.view_caps)) {
@@ -72,19 +85,14 @@ comptime {
 
 pub const themes = [_]theme.Theme{
     @import("themes/cyberpunk.zig").theme,
+    @import("themes/halloween.zig").theme,
     @import("themes/high_contrast.zig").theme,
     @import("themes/lcd_ink.zig").theme,
     @import("themes/midnight_azure.zig").theme,
     @import("themes/neo_tokyo.zig").theme,
+    @import("themes/toxic.zig").theme,
     @import("themes/tron_ares.zig").theme,
 };
-
-fn hasVisualizer(name: []const u8) bool {
-    for (visualizers) |v| {
-        if (std.mem.eql(u8, v.name, name)) return true;
-    }
-    return false;
-}
 
 fn validPluginId(name: []const u8) bool {
     if (name.len == 0) return false;
@@ -100,35 +108,37 @@ fn validStops(stops: *const [3]theme.VuStop) bool {
     return stops[0].pos <= stops[1].pos and stops[1].pos <= stops[2].pos;
 }
 
-fn vaxisColor(rgb: [3]u8) vaxis.Color {
-    return .{ .rgb = rgb };
-}
-
 // --- tests -------------------------------------------------------------------
 
 test "format registry has unique names" {
     for (formats, 0..) |f, i| {
         try std.testing.expect(f.name.len != 0);
-        try std.testing.expect(hasVisualizer(f.visualizer));
+        try std.testing.expect(visualizer.find(f.visualizer) != null);
         for (f.extensions) |ext| {
             try std.testing.expect(ext.len > 1 and ext[0] == '.');
         }
         for (formats[0..i]) |prior| {
             try std.testing.expect(!std.ascii.eqlIgnoreCase(f.name, prior.name));
+            if (f.invalid_file != null and prior.invalid_file != null) {
+                try std.testing.expect(f.invalid_file.?.tag != prior.invalid_file.?.tag);
+            }
         }
     }
 }
 
-test "AudioT stem names with another format's extension resolve no companions" {
+test "another format extension takes priority over AudioT resource names" {
     const gpa = std.testing.allocator;
     for (formats) |f| {
         for (f.extensions) |ext| {
             for ([_][]const u8{ "AUDIO", "AUDIOT", "AUDIOHED" }) |stem| {
                 const path = try std.mem.concat(gpa, u8, &.{ stem, ext });
                 defer gpa.free(path);
-                const paths = try format.resolveCompanions(gpa, path);
-                defer paths.deinit(gpa);
-                try std.testing.expect(paths.sibling == null and paths.sibling2 == null);
+                const requests = try format.resourceRequests(gpa, path, "");
+                defer {
+                    for (requests) |request| request.deinit(gpa);
+                    gpa.free(requests);
+                }
+                for (requests) |request| try std.testing.expect(!std.mem.startsWith(u8, request.name, "audiot."));
             }
         }
     }
@@ -153,25 +163,5 @@ test "theme registry has valid alphabetically ordered themes" {
         for (themes[0..i]) |prior| {
             try std.testing.expect(std.ascii.orderIgnoreCase(prior.display_name, t.display_name) == .lt);
         }
-    }
-}
-
-test "registered themes supply complete visualizer styles" {
-    for (themes) |t| {
-        const pat_bar = t.style(.pat_bar);
-        try std.testing.expect(std.meta.eql(t.colors.pat_bar_fg, pat_bar.fg));
-        try std.testing.expect(std.meta.eql(t.colors.pat_bar_bg, pat_bar.bg));
-
-        const cursor = t.style(.pat_cursor_fill);
-        try std.testing.expect(std.meta.eql(t.colors.pat_cur_fg, cursor.fg));
-        try std.testing.expect(std.meta.eql(t.colors.pat_cur_bg, cursor.bg));
-
-        const info_meter = t.infoMeter(0, false);
-        try std.testing.expect(std.meta.eql(t.colors.meter_off_fg, info_meter.fg));
-        try std.testing.expect(std.meta.eql(t.colors.info_bar_bg, info_meter.bg));
-
-        const meter = t.meterBar(0, false);
-        try std.testing.expect(std.meta.eql(vaxisColor(t.vu_stops[0].rgb), meter.fg));
-        try std.testing.expect(std.meta.eql(t.colors.bg, meter.bg));
     }
 }

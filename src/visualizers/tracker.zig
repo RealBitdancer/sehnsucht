@@ -964,7 +964,7 @@ fn emptyFx(width: u8) []const u8 {
 fn drawEffect(ctx: *viz.DrawContext, pv: view.PatternView, fx: view.Effect, x: u16, row: u16, is_cur: bool) void {
     const t = ctx.theme;
     const a = ctx.arena;
-    if (fx.cmd == 0) {
+    if (fx.cmd == 0 and fx.param == 0) {
         paint.printAt(ctx.win, x, row, emptyFx(pv.cell_template.fx_w), t.rowStyle(is_cur, t.style(.note_empty)));
         return;
     }
@@ -1106,6 +1106,34 @@ const DrawHarness = struct {
         };
     }
 };
+
+test "tracker shows a command zero arpeggio and leaves a zero parameter empty" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var screen = try vaxis.Screen.init(gpa, .{ .rows = 1, .cols = 7, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(gpa);
+    screen.width_method = .unicode;
+    const win = vaxis.Window{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 7, .height = 1, .screen = &screen };
+    const pattern = view.PatternView{
+        .ctx = undefined,
+        .grid = .shared_pattern,
+        .occupancy = .independent,
+        .columns = &.{ .effect, .effect2 },
+        .effect_style = .letter_param,
+        .cell_template = .{ .width = 7, .fx_w = 3 },
+        .channels = 1,
+        .rows_per_pattern = 1,
+        .num_patterns = 1,
+        .cell = PairedFix.cell,
+    };
+    var harness = DrawHarness{};
+    var ctx = harness.context(win, .{ .pattern = pattern }, arena.allocator(), 1);
+    drawCell(&ctx, pattern, .{ .effects = .{ .{ .cmd = 0, .param = 0x59 }, .{} } }, 0, 0, false);
+    var buf: [3]u8 = undefined;
+    try std.testing.expectEqualStrings("059", testRowText(&screen, &buf, 0, 3));
+    try std.testing.expectEqualStrings("·", screen.readCell(4, 0).?.char.grapheme);
+}
 
 test "independent channel cursors follow their own patterns and rows" {
     const Fixture = struct {

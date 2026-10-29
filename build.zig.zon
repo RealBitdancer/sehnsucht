@@ -1,17 +1,17 @@
 .{
     .name = .sehnsucht,
     .brand = "SEHNSUCHT",
-    .version = "0.3.0",
+    .version = "0.4.0",
     .fingerprint = 0x6fc5c28bf1e09276,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .opal = .{
-            .url = "git+https://github.com/RealBitdancer/opal-zig?ref=v3.0.0-1#a27dbc76455b361a6270c86294ea907c1630a937",
-            .hash = "opal-3.0.0-1--ITPC4vUAACnf9EvWofKS-ZSbheeV8wEyO74mO-cRg23",
+            .url = "git+https://github.com/RealBitdancer/opal-zig?ref=v4.0.0-1#b4526d0b01c0d3b10f3bcc7f04c04e2d04a8ff27",
+            .hash = "opal-4.0.0-1--ITPC8IFAQB2bp-Or3wWLDYHyPSIbeU58I_hZh4im4Oy",
         },
         .vaxis = .{
-            .url = "git+https://github.com/rockorager/libvaxis#bb94364ce00a59044322d3d403d08e83d841d9d4",
-            .hash = "vaxis-0.6.0-BWNV_IoaDQDXEsN4nhfsjQlgU3EfkQqJqTGkAW-vjAi0",
+            .url = "git+https://github.com/rockorager/libvaxis#efd73a30c61a2dab1a54adab393545ef62245b5f",
+            .hash = "vaxis-0.6.0-BWNV_O3rDgDu24J0FMuFRaf79i8nne9rPo_2DIffaAPq",
         },
         .zaudio = .{
             .url = "git+https://github.com/zig-gamedev/zaudio#44ea21152c67c8ba02de5441ac2a5d58c01ad591",

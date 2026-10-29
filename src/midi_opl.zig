@@ -46,7 +46,7 @@ pub const Driver = struct {
         self.voices = @splat(.{});
         self.generation = 0;
         self.pairs = 0;
-        chip.writeReg(1, 0x20);
+        fm.enableWaveSelect(chip);
         chip.writeReg(0xbd, 0);
         if (self.opl3) {
             chip.writeReg(0x105, 1);

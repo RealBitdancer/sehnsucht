@@ -18,11 +18,7 @@ pub const Options = struct {
 };
 
 pub const ParsedArgs = struct {
-    entries: []const []const u8 = &.{},
-    titles: []const ?[]const u8 = &.{},
-    rates: []const u32 = &.{},
-    themes: []const ?u8 = &.{},
-    list_name: []const u8 = "",
+    playlist: playlist.Playlist = .{},
     browse_dir: ?[]const u8 = null,
     was_playlist: bool = false,
     paths: []const []const u8 = &.{},
@@ -107,7 +103,7 @@ pub fn parse(
                 return done(1);
             }
         }
-        result.entries = paths;
+        result.playlist = try playlist.Playlist.fromPaths(gpa, paths);
         return ok(result);
     }
 
@@ -129,29 +125,22 @@ pub fn parse(
             return done(1);
         };
         defer gpa.free(raw);
-        const parsed = playlist.parse(arena, file_path, raw) catch |err| {
+        result.playlist = playlist.parse(gpa, file_path, raw) catch |err| {
             printStderr(io, build_options.name ++ ": cannot parse {s}: {s}\n", .{ file_path, loaderr.loadErrorLabel(err) });
             return done(1);
         };
-        if (parsed.entries.len == 0) {
+        if (result.playlist.entries.len == 0) {
+            result.playlist.deinit(gpa);
             printStderr(io, build_options.name ++ ": {s}: no playable entries\n", .{file_path});
             return done(1);
         }
-        result.titles = parsed.titles;
-        result.rates = parsed.rates;
-        result.themes = parsed.themes;
-        result.list_name = parsed.name orelse
-            try format.dupeDisplayBasename(arena, file_path);
-        result.entries = parsed.entries;
         return ok(result);
     }
     if (!format.isPlayablePath(file_path)) {
         reportUnsupportedPath(io, file_path);
         return done(1);
     }
-    const single = try arena.alloc([]const u8, 1);
-    single[0] = file_path;
-    result.entries = single;
+    result.playlist = try playlist.Playlist.fromPaths(gpa, paths);
     return ok(result);
 }
 
@@ -291,7 +280,13 @@ const usage_text = "usage: " ++ build_options.name ++ " [options] [files... | pl
     \\are expanded by the shell, not the player.
     \\
     \\formats: .hsc .hsp .rad .a2m .a2t .lds .ld0 .vgm .vgz .dro .raw .rac .bam .jbm .xsm .cmf .imf .wlf .adlib .adl .got .sng .wm .m
-    \\         .rol .sci .snd .xmi (external instrument banks required)
+    \\         .laa .d00 .amd .xms .sa2 .sat .mad .dfm .mtr .dtm .cff
+    \\         .mtk .sop .fmk .pis .mkj .dmo .bmf .xad (BMF only)
+    \\         .s3m .as3m (AdLib or mixed AdLib and PCM)
+    \\         .agd .sdb .ha2 .hsq .sqx .sqz (HERAD)
+    \\         .ksm .rol .sci .snd .xmi (external instrument banks required)
+    \\         .sng is also Faust (FMC!) and Adlib Tracker 1.0 (needs a matching .ins)
+    \\         .mus .mdy .ims (external instrument banks optional)
     \\         AUDIOT.* / AUDIO.* / AUDIOHED.* (id Muse archives)
     \\         SONG1..SONG4 / SONG21..SONG25 / SONG31..SONG36 / OPENSONG / WINSONG / BOSSSONG / MENU (God of Thunder)
     \\         .m3u / .m3u8 playlists of the above
@@ -299,18 +294,19 @@ const usage_text = "usage: " ++ build_options.name ++ " [options] [files... | pl
     \\Files and playlists may also be http://, https://, or
     \\file:// URLs, on the command line and as playlist entries.
     \\A path archive.zip/inner.ext is a zip member. The full URL
-    \\is tried first. A failed fetch unpacks the zip in memory.
+    \\is tried first. The player can unpack a zip and one nested
+    \\zip in memory if the host does not serve the member.
     \\
     \\options:
     \\  --rate <hz>     force IMF/WLF/AudioT tick rate (280 / 560 / 700)
-    \\  --track <n>     AudioT / ADL / XMI track number (counts from 1)
+    \\  --track <n>     AudioT / ADL / XMI track or D00 subsong (counts from 1)
     \\  -v, --version   print version and exit
     \\  -h, --help      show this help
     \\
     \\transport (always live, whatever holds focus):
     \\           Space pause  +/- volume  M mute
     \\           R cycle IMF/WLF/AudioT rate (280/560/700)
-    \\           , previous  . next track in an AudioT, ADL, or XMI archive
+    \\           , previous  . next track in an AudioT, ADL, or XMI archive or D00 file
     \\           [ previous  ] next playlist entry
     \\           S shuffle  L loop playlist
     \\
@@ -326,6 +322,22 @@ const usage_text = "usage: " ++ build_options.name ++ " [options] [files... | pl
 ;
 
 // --- tests -------------------------------------------------------------------
+
+test "usage text lists each registered file extension" {
+    const start = std.mem.find(u8, usage_text, "formats:").?;
+    const end = std.mem.find(u8, usage_text, "Files and playlists").?;
+    for (format.formats) |f| {
+        for (f.extensions) |ext| {
+            var words = std.mem.tokenizeAny(u8, usage_text[start..end], " \n");
+            while (words.next()) |word| {
+                if (std.ascii.eqlIgnoreCase(word, ext)) break;
+            } else {
+                std.debug.print("Missing extension in --help: {s}\n", .{ext});
+                return error.MissingUsageExtension;
+            }
+        }
+    }
+}
 
 test "usage text names the live key bindings" {
     const ui = @import("ui.zig");

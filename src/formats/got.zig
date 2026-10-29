@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "GOT";
+pub const invalid_file = fmt.invalidFile(error.InvalidGot, format_name);
 pub const extensions = &.{".got"};
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(GotSource);
 
 const header_bytes = 2;
 const min_bytes = 9;
@@ -155,7 +157,6 @@ const GotSource = struct {
     pub fn info(self: *GotSource) fmt.TrackInfo {
         return .{
             .format_name = "GOT",
-            .opl3 = false,
             .system = "OPL2",
             .loop = self.loop_start != null,
         };
@@ -200,7 +201,7 @@ pub fn load(
         .write_count = parsed.write_count,
     };
 
-    ctx.chip.writeReg(0x01, 0x20);
+    fm.enableWaveSelect(ctx.chip);
     ctx.chip.flush();
     return fmt.MusicSource.init(src, visualizer_name);
 }

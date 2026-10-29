@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "XSM";
+pub const invalid_file = fmt.invalidFile(error.InvalidXsm, format_name);
 pub const extensions = &.{".xsm"};
 pub const visualizer_name = "tracker";
-pub const view_caps = view.ViewCaps{ .pattern = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(XsmSource);
 
 const xsm_columns = [_]view.ColumnId{.note};
 const xsm_cell_template = view.CellTemplate{ .width = 3, .note_w = 3 };
@@ -20,47 +22,16 @@ const magic = "ofTAZ!";
 const header_bytes = 8;
 const channels = 9;
 const inst_stride = 16;
-const patch_bytes = 11;
+const patch_bytes = @sizeOf(fm.SbiPatch);
 const inst_block = channels * inst_stride;
 const max_songlen: u16 = 3200;
 const tick_hz: u32 = 5;
 
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
-const note_fnum = [_]u16{ 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647, 686 };
-
 const Reg = struct {
-    const waveform_select: u16 = 0x01;
-    const char_base: u16 = 0x20;
-    const level_base: u16 = 0x40;
-    const ad_base: u16 = 0x60;
-    const sr_base: u16 = 0x80;
     const fnum_lo: u16 = 0xa0;
     const key_block: u16 = 0xb0;
-    const feedback: u16 = 0xc0;
-    const wave_base: u16 = 0xe0;
     const key_on: u8 = 0x20;
 };
-
-const op_regs = [_]u16{
-    Reg.char_base,
-    Reg.char_base + 3,
-    Reg.level_base,
-    Reg.level_base + 3,
-    Reg.ad_base,
-    Reg.ad_base + 3,
-    Reg.sr_base,
-    Reg.sr_base + 3,
-    Reg.wave_base,
-    Reg.wave_base + 3,
-};
-
-fn applyPatch(patch: *const [patch_bytes]u8, chip: fmt.Chip, voice: u8) void {
-    const off = op_offset[voice];
-    for (op_regs, patch[0..op_regs.len]) |reg, val| {
-        chip.writeReg(reg + off, val);
-    }
-    chip.writeReg(Reg.feedback + voice, patch[10]);
-}
 
 fn playNote(chip: fmt.Chip, ch: u8, note: u8) void {
     if (note == 0) {
@@ -68,7 +39,7 @@ fn playNote(chip: fmt.Chip, ch: u8, note: u8) void {
         chip.writeReg(Reg.key_block + ch, Reg.key_on);
         return;
     }
-    const freq = note_fnum[note % 12];
+    const freq = view.standard_fnum_notes[note % 12];
     chip.writeReg(Reg.fnum_lo + ch, @truncate(freq));
     const block: u16 = @as(u16, note / 12) * 4;
     const b0: u8 = @truncate((freq >> 8) | Reg.key_on | block);
@@ -82,7 +53,7 @@ const XsmSource = struct {
     last: u16 = 0,
     sample_rate: u32,
     frac: u32 = 0,
-    patches: [channels][patch_bytes]u8 = @splat(@splat(0)),
+    patches: [channels]fm.SbiPatch = undefined,
 
     fn rewind(self: *XsmSource) void {
         self.row = 0;
@@ -119,7 +90,6 @@ const XsmSource = struct {
     pub fn info(_: *XsmSource) fmt.TrackInfo {
         return .{
             .format_name = "XSM",
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
         };
@@ -139,8 +109,7 @@ const XsmSource = struct {
     }
 
     pub fn patternView(self: *XsmSource) view.PatternView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .grid = .shared_pattern,
             .occupancy = .independent,
             .columns = &xsm_columns,
@@ -149,53 +118,37 @@ const XsmSource = struct {
             .channels = channels,
             .rows_per_pattern = self.songlen,
             .num_patterns = 1,
-            .cell = viewCell,
-        };
+        });
     }
 
     pub fn instrumentBank(self: *XsmSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = channels,
-            .get = xsmInstrument,
-        };
+        });
     }
 
     pub fn deinit(self: *XsmSource, gpa: std.mem.Allocator) void {
         gpa.free(self.music);
         gpa.destroy(self);
     }
+
+    pub fn cellAt(self: *XsmSource, pattern: u16, row: u16, chan: u16) view.Cell {
+        if (pattern != 0 or row >= self.songlen or chan >= channels) return .{};
+        const note = self.cell(row, @intCast(chan));
+        if (note == 0) return .{ .note = .rest };
+        return .{ .note = .fromIndex(note) };
+    }
+
+    pub fn instrumentAt(self: *XsmSource, index: u16) view.InstrumentInfo {
+        if (index >= channels) return .{};
+        return .{
+            .name = xsm_inst_names[index],
+            .patch = .{ .opl_2op = self.patches[index].oplPatch() },
+        };
+    }
 };
 
-fn viewCell(ptr: *anyopaque, pattern: u16, row: u16, chan: u16) view.Cell {
-    const self: *XsmSource = @ptrCast(@alignCast(ptr));
-    if (pattern != 0 or row >= self.songlen or chan >= channels) return .{};
-    const note = self.cell(row, @intCast(chan));
-    if (note == 0) return .{ .note = .rest };
-    return .{ .note = .{ .pitch = .{ .semitone = note % 12, .octave = note / 12 } } };
-}
-
 const xsm_inst_names = [_][]const u8{ "CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7", "CH8", "CH9" };
-
-fn xsmInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *XsmSource = @ptrCast(@alignCast(ptr));
-    if (index >= channels) return .{};
-    const p = self.patches[index];
-    return .{
-        .name = xsm_inst_names[index],
-        .patch = .{ .opl_2op = .{
-            .ops = .{
-                fmt.operatorParams(p[0], p[2], p[4], p[6], p[8]),
-                fmt.operatorParams(p[1], p[3], p[5], p[7], p[9]),
-                .{},
-                .{},
-            },
-            .op_count = 2,
-            .feedback = @truncate((p[10] >> 1) & 7),
-            .additive = p[10] & 1 != 0,
-        } },
-    };
-}
 
 fn parse(data: []const u8) error{InvalidXsm}!?u16 {
     if (data.len < magic.len or !std.mem.eql(u8, data[0..magic.len], magic)) return null;
@@ -238,15 +191,10 @@ pub fn load(
         .songlen = songlen,
         .sample_rate = ctx.sample_rate,
     };
-    for (0..channels) |i| {
-        const ch: u8 = @intCast(i);
-        @memcpy(&src.patches[i], inst[ch * inst_stride ..][0..patch_bytes]);
-    }
-
-    ctx.chip.writeReg(Reg.waveform_select, 0x20);
-    for (0..channels) |i| {
-        const ch: u8 = @intCast(i);
-        applyPatch(&src.patches[i], ctx.chip, ch);
+    fm.enableWaveSelect(ctx.chip);
+    for (&src.patches, 0..) |*patch, i| {
+        patch.* = std.mem.bytesToValue(fm.SbiPatch, inst[i * inst_stride ..][0..patch_bytes]);
+        patch.apply(ctx.chip, @intCast(i));
     }
     ctx.chip.flush();
     return fmt.MusicSource.init(src, visualizer_name);
@@ -319,6 +267,6 @@ test "xsm unpacks column-major notes" {
     defer src.deinit(gpa);
 
     _ = src.step(rec.chip());
-    try std.testing.expectEqual(@as(u8, @truncate(note_fnum[0])), rec.a0[0]);
-    try std.testing.expectEqual(@as(u8, @truncate(note_fnum[1])), rec.a0[1]);
+    try std.testing.expectEqual(@as(u8, @truncate(view.standard_fnum_notes[0])), rec.a0[0]);
+    try std.testing.expectEqual(@as(u8, @truncate(view.standard_fnum_notes[1])), rec.a0[1]);
 }

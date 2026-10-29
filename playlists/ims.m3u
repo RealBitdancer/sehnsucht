@@ -1,0 +1,29 @@
+#EXTM3U
+#PLAYLIST:IMPlay
+# The songs from AdPlug's IMPlay library zip, mostly Korean pop of the early
+# 1990s. GitHub Pages serves the zip, not its members, so the player fetches
+# IMPlay.zip and unpacks it. STANDARD.BNK and GO-_-GO.BNK come from the same
+# folder. Titles are decoded from the Johab text in each song.
+
+#EXTINF:-1,2 Unlimited - Twilight Zone
+https://adplug.github.io/library/files/IMPlay.zip/Songs/2UN.IMS
+#EXTINF:-1,김건모 - 잘못된 만남
+https://adplug.github.io/library/files/IMPlay.zip/Songs/B0000074.IMS
+#EXTINF:-1,편승엽 - 찬찬찬
+https://adplug.github.io/library/files/IMPlay.zip/Songs/B0000076.IMS
+#EXTINF:-1,Dangsin
+https://adplug.github.io/library/files/IMPlay.zip/Songs/DANGSIN.IMS
+#EXTINF:-1,DeuX - 떠나버려!
+https://adplug.github.io/library/files/IMPlay.zip/Songs/GO-_-GO.IMS
+#EXTINF:-1,김태영 - 혼자만의 사랑
+https://adplug.github.io/library/files/IMPlay.zip/Songs/HOSPITAL.IMS
+#EXTINF:-1,MBC - 미니시리즈 M중에서
+https://adplug.github.io/library/files/IMPlay.zip/Songs/M-MBC.IMS
+#EXTINF:-1,015B - 모든건 어제 그대로인데
+https://adplug.github.io/library/files/IMPlay.zip/Songs/NEW0120.IMS
+#EXTINF:-1,부활 - 사랑할수록
+https://adplug.github.io/library/files/IMPlay.zip/Songs/REVIVAL.IMS
+#EXTINF:-1,SIMPLER - 마지막 승부
+https://adplug.github.io/library/files/IMPlay.zip/Songs/SIM-LAST.IMS
+#EXTINF:-1,봄여름가을겨울 - 미인
+https://adplug.github.io/library/files/IMPlay.zip/Songs/SPI0036.IMS

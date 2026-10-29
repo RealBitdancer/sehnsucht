@@ -2,9 +2,9 @@
 #PLAYLIST:Bitdance
 # A tour of sehnsucht with one track per supported format. Each entry carries
 # a theme= tag that fits its mood, so one pass shows all three visualizers
-# and all six themes. IMF and AudioT rate= tags use the original game tick
-# rates (VGMPF). AudioT, KSM, ROL, SCI0, and XMI fetch their companion files
-# from the same directory.
+# and all eight themes. IMF and AudioT rate= tags use the original game tick
+# rates (VGMPF). AudioT, KSM, MUS, ROL, SCI0, XMI, and Adlib Tracker fetch
+# their companion files from the same directory.
 
 #EXTINF:-1 theme="Midnight Azure",monkey island - title theme
 https://modland.com/pub/modules/Ad%20Lib/LucasArts/Michael%20Land/monkey%20island%20-%20title%20theme.laa
@@ -14,6 +14,14 @@ https://modland.com/pub/modules/Ad%20Lib/DOSBox/_unknown/dune1.dro
 https://modland.com/pub/modules/Ad%20Lib/ADL/Frank%20Klepacki/legend%20of%20kyrandia%20-%20intro.adl
 #EXTINF:-1 theme="Midnight Azure",Chris Korte - Crystal 2
 https://modland.com/pub/modules/Ad%20Lib/HSC%20AdLib%20Composer/Chris%20Korte/crystal%202.hsc
+#EXTINF:-1 theme="Halloween",Mem - Toccata
+https://modland.com/pub/modules/Ad%20Lib/Mlat%20Adlib%20Tracker/Mem/toccata.mad
+#EXTINF:-1 theme="Midnight Azure",Hector - Infopack Track
+https://modland.com/pub/modules/Ad%20Lib/DeFy%20AdLib%20Tracker/Hector/infopack%20track.dtm
+#EXTINF:-1 theme="Midnight Azure",$pleen - Shelter
+https://modland.com/pub/modules/Ad%20Lib/MPU-401%20Trakker/Subz3ro/shelter.mtk
+#EXTINF:-1 theme="Midnight Azure",Benjamin Gerardin - And the wind comes...
+https://modland.com/pub/modules/Ad%20Lib/Twin%20TrackPlayer/Benjamin%20Gerardin/and%20the%20wind%20comes.dmo
 
 #EXTINF:-1 theme="LCD Ink",ken's labyrinth - intro
 https://modland.com/pub/modules/Ad%20Lib/Ken's%20AdLib%20Music/Ken%20Silverman/ken%27s%20labyrinth%20-%20intro.ksm
@@ -23,6 +31,14 @@ https://modland.com/pub/modules/Ad%20Lib/SNG%20Player/Purple%20Motion/playmus1.s
 https://raw.githubusercontent.com/mattseabrook/XMI2MID/main/Reference/AIL2/DEMO.XMI
 #EXTINF:-1 theme="LCD Ink",Fantasy1
 https://modland.com/pub/modules/Ad%20Lib/Extra%20Simple%20Music/_unknown/fantasy1.xsm
+#EXTINF:-1 theme="LCD Ink",Hydra - The Great Giana Sisters
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker%202.0/Hydra/the%20great%20giana%20sisters.sa2
+#EXTINF:-1 theme="LCD Ink",DJ Tj - Song1
+https://modland.com/pub/modules/Ad%20Lib/AdLib%20Tracker/DJ%20Tj/song1.sng
+#EXTINF:-1 theme="LCD Ink",Ford Knox BBStro (XAD)
+https://modland.com/pub/modules/Ad%20Lib/Exotic%20AdLib/The%20Brain/ford%20knox%20bbstro%20tune.xad
+#EXTINF:-1 theme="LCD Ink",Ultima VI - Stones
+https://modland.com/pub/modules/Ad%20Lib/Ultima%206/_unknown/stones.m
 
 #EXTINF:-1 theme="High Contrast",Toreador
 https://modland.com/pub/modules/Ad%20Lib/Visual%20Composer/_unknown/toreador.rol
@@ -32,6 +48,10 @@ https://discmaster.textfiles.com/file/691/FUNGAMES1.cdr/fungames/got/gotres.dat/
 https://modland.com/pub/modules/Ad%20Lib/Bob's%20AdLib%20Music/_unknown/rvalkyry.bam
 #EXTINF:-1 theme="High Contrast",Conquest of Camelot - Theme
 https://modland.com/pub/modules/Ad%20Lib/Sierra/Mark%20Seibert/Conquest%20Of%20Camelot/cc1%20theme.sci
+#EXTINF:-1 theme="High Contrast",Kung Fu Louie - Kungfu
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/kungfu.mus
+#EXTINF:-1 theme="High Contrast",Fabe - Raid
+https://modland.com/pub/modules/Ad%20Lib/Boom%20Tracker/Fabe/raid.cff
 
 #EXTINF:-1 theme="Cyberpunk",Brendan Bailey - Race Through Cyberspace (Revised Edition)
 https://modland.com/pub/modules/Ad%20Lib/AdLib%20Tracker%202/Brendan%20Bailey/race%20through%20cyberspace%20%28revised%20edition%29.a2m
@@ -39,8 +59,19 @@ https://modland.com/pub/modules/Ad%20Lib/AdLib%20Tracker%202/Brendan%20Bailey/ra
 https://opl.wafflenet.com/vgm/bahamute/Snatcher%20-%20One%20Night%20in%20Neo%20Kobe%20City.vgz
 #EXTINF:-1 theme="Cyberpunk",Johannes Bjerregaard - DDD
 https://modland.com/pub/modules/Ad%20Lib/Johannes%20Bjerregard%20Module/Johannes%20Bjerregard/ddd.jbm
-#EXTINF:-1 rate=700 theme="Cyberpunk",Blake Stone - Theme
+#EXTINF:-1 theme="Cyberpunk",Sami Wilenius - Surrounding
+https://modland.com/pub/modules/Ad%20Lib/FM-Kingtracker/Sami%20Wilenius/surrounding.fmk
+
+#EXTINF:-1 rate=700 theme="Toxic",Blake Stone - Theme
 https://modland.com/pub/modules/Ad%20Lib/Apogee/Bobby%20Prince/Blake%20Stone%20-%20Aliens%20Of%20Gold/theme.imf
+#EXTINF:-1 theme="Toxic",Malfunction - Traced Dimension
+https://modland.com/pub/modules/Ad%20Lib/AMusic/Malfunction/traced%20dimension.amd
+#EXTINF:-1 theme="Toxic",Kane Wood - Free Way To Space
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/free%20way%20to%20space.mtr
+#EXTINF:-1 theme="Toxic",Manwe - Rotagilla
+https://modland.com/pub/modules/Ad%20Lib/Screamtracker%203%20AdLib/Manwe/rotagilla.s3m
+#EXTINF:-1 theme="Toxic",The Hardliner - Action
+https://modland.com/pub/modules/Ad%20Lib/Beni%20Tracker/The%20Hardliner/action.pis
 
 #EXTINF:-1 theme="Neo Tokyo",tyrian35 - one mustn't fall
 https://modland.com/pub/modules/Ad%20Lib/Loudness%20Sound%20System/Andreas%20Molnar/tyrian35%20-%20one%20mustn%27t%20fall.lds
@@ -50,6 +81,12 @@ https://adplug.github.io/library/files/MusicV.zip/ESCAPE.WM
 https://modland.com/pub/modules/Ad%20Lib/Reality%20AdLib%20Tracker/Void%20%28AU%29/alloyrun.rad
 #EXTINF:-1 theme="Neo Tokyo",In The Air Tonight
 https://modland.com/pub/modules/Ad%20Lib/Creative%20Music%20File/_unknown/in%20the%20air%20tonight.cmf
+#EXTINF:-1 theme="Neo Tokyo",Cadaver - Sanxion
+https://modland.com/pub/modules/Ad%20Lib/Faust%20Music%20Creator/Cadaver/sanxion.sng
+#EXTINF:-1 theme="Neo Tokyo",Silhouetti - Triumph
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_TRIUM.SOP
+#EXTINF:-1 theme="Neo Tokyo",Groovy
+https://modland.com/pub/modules/Ad%20Lib/MK-Jamz/_unknown/groovy.mkj
 
 #EXTINF:-1 rate=700 theme="Tron Ares",Wolfenstein 3D
 https://archive.org/download/jpb1991/wolf3dendgamedos.zip/wolf3dendgamedos/AUDIOT.WL6
@@ -57,3 +94,9 @@ https://archive.org/download/jpb1991/wolf3dendgamedos.zip/wolf3dendgamedos/AUDIO
 https://modland.com/pub/modules/Ad%20Lib/LucasArts/Michael%20Land/coop-Peter%20McConnell/monkey%20island%202%20-%20lechuck%27s%20fortress%20shipping%20room.laa
 #EXTINF:-1 theme="Tron Ares",Aubrey Hodges - Quest For Glory 4 - Battle
 https://modland.com/pub/modules/Ad%20Lib/Raw%20OPL%20Capture/Aubrey%20Hodges/quest%20for%20glory%204%20-%20battle.raw
+#EXTINF:-1 theme="Tron Ares",Drax & Metal - Lollypop: Bossfight
+https://modland.com/pub/modules/Ad%20Lib/EdLib%20D00/Drax/coop-Metal/lollypop%20%28single%20songs%29%20-%20bossfight.d00
+#EXTINF:-1 theme="Tron Ares",Hannes Seifert - Whale's Voyage - Painful Emptyness
+https://modland.com/pub/modules/Ad%20Lib/Digital%20FM/Hannes%20Seifert/whale%27s%20voyage%20-%20painful%20emptyness.dfm
+#EXTINF:-1 theme="Tron Ares",Stephane Picq - Dune - Arrakis (AGD)
+https://modland.com/pub/modules/Ad%20Lib/Herad%20Music%20System/Stephane%20Picq/dune%20-%20arrakis.agd

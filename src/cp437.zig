@@ -40,6 +40,23 @@ pub fn decode(dest: []u8, src: []const u8) []u8 {
     return dest[0..len];
 }
 
+pub fn Text(comptime capacity: usize) type {
+    return struct {
+        bytes: [capacity * max_utf8_per_byte]u8 = undefined,
+        len: std.math.IntFittingRange(0, capacity * max_utf8_per_byte) = 0,
+
+        pub fn init(src: []const u8) @This() {
+            var text: @This() = .{};
+            text.len = @intCast(decode(&text.bytes, src[0..@min(src.len, capacity)]).len);
+            return text;
+        }
+
+        pub fn slice(self: *const @This()) []const u8 {
+            return self.bytes[0..self.len];
+        }
+    };
+}
+
 pub fn decodeAlloc(gpa: std.mem.Allocator, src: []const u8) ![]u8 {
     const buf = try gpa.alloc(u8, src.len * max_utf8_per_byte);
     defer gpa.free(buf);
@@ -66,6 +83,13 @@ test "decode maps DOS box drawing and accents and blanks control bytes" {
 test "decode stops at a whole glyph when the buffer is full" {
     var buf: [5]u8 = undefined;
     try std.testing.expectEqualStrings("A╔", decode(&buf, "A\xC9\xCD"));
+}
+
+test "Text holds a decoded copy of at most its capacity" {
+    const text: Text(4) = .init("\xC9ab\x00cd");
+    try std.testing.expectEqualStrings("╔ab", text.slice());
+    const empty: Text(8) = .init("   ");
+    try std.testing.expectEqualStrings("", empty.slice());
 }
 
 test "decodeAlloc returns an exact owned copy" {

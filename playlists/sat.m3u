@@ -1,0 +1,61 @@
+#EXTM3U
+#PLAYLIST:Surprise! Adlib Tracker
+# Remote SAT set from Modland. Modules from the first Surprise! Adlib
+# Tracker, versions 1 and 6, with nine OPL2 channels in whole patterns.
+# Modland names Karl Sommer's Praises praises.dat, which the player does not
+# claim, so it is left out. The SA2 list has praises.sa2.
+
+#EXTINF:-1,Burning Chrome - Feet From Within
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Burning%20Chrome/feet%20from%20within.sat
+#EXTINF:-1,Erik - Dealers
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/dealers.sat
+#EXTINF:-1,Erik - History
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/history.sat
+#EXTINF:-1,Erik - Magic Tubes
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/magic%20tubes.sat
+#EXTINF:-1,Erik - Pebble
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/pebble.sat
+#EXTINF:-1,Erik - Rock'n'pebble
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/rock%27n%27pebble.sat
+#EXTINF:-1,Erik - Synthsong
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/synthsong.sat
+#EXTINF:-1,Erik - Tubes
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Erik/tubes.sat
+#EXTINF:-1,Hydra - Amegas
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/amegas.sat
+#EXTINF:-1,Hydra - Behind The Walls
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/behind%20the%20walls.sat
+#EXTINF:-1,Hydra - Comic Bakery!
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/comic%20bakery%21.sat
+#EXTINF:-1,Hydra - Commando Hiscore
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/commando%20hiscore.sat
+#EXTINF:-1,Hydra - Delta
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/delta.sat
+#EXTINF:-1,Hydra - Disco Zax
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/disco%20zax.sat
+#EXTINF:-1,Hydra - Einstein
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/einstein.sat
+#EXTINF:-1,Hydra - Fairy Tale
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/fairy%20tale.sat
+#EXTINF:-1,Hydra - Last Betrayal
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/last%20betrayal.sat
+#EXTINF:-1,Hydra - Never Ending Stories
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/never%20ending%20stories.sat
+#EXTINF:-1,Hydra - Terra Cresta
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/terra%20cresta.sat
+#EXTINF:-1,Hydra - Wizardry
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Hydra/wizardry.sat
+#EXTINF:-1,Karl Sommer - Cosmos Theme
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/cosmos%20theme.sat
+#EXTINF:-1,Karl Sommer - Experiences
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/experiences.sat
+#EXTINF:-1,Karl Sommer - Ingame1
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/ingame1.sat
+#EXTINF:-1,Karl Sommer - Ingame2
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/ingame2.sat
+#EXTINF:-1,Karl Sommer - Ingame3
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/ingame3.sat
+#EXTINF:-1,Karl Sommer - Loader
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/loader.sat
+#EXTINF:-1,Karl Sommer - Title
+https://modland.com/pub/modules/Ad%20Lib/Surprise%21%20AdLib%20Tracker/Karl%20Sommer/title.sat

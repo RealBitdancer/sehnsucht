@@ -6,6 +6,21 @@ A terminal player for classic **OPL2/OPL3** game music.
 [![macOS](https://github.com/RealBitdancer/sehnsucht/actions/workflows/macos.yml/badge.svg)](https://github.com/RealBitdancer/sehnsucht/actions/workflows/macos.yml)
 [![Windows](https://github.com/RealBitdancer/sehnsucht/actions/workflows/windows.yml/badge.svg)](https://github.com/RealBitdancer/sehnsucht/actions/workflows/windows.yml)
 
+## Quick start
+
+Download [sehnsucht 0.4.0](https://github.com/RealBitdancer/sehnsucht/releases/tag/v0.4.0)
+for your system and extract the archive. Open a terminal in the extracted
+folder and run the player with the Bitdance playlist.
+
+| System | Command |
+|--------|---------|
+| Linux or macOS | `./sehnsucht playlists/bitdance.m3u` |
+| Windows PowerShell | `.\sehnsucht.exe playlists\bitdance.m3u` |
+
+Bitdance has one track per [format family](doc/supported-formats.md) and
+requires network access. Run the player without arguments to browse local
+files.
+
 ## What it does
 
 A single file follows its decoder's loop behavior. A non-looping track plays
@@ -20,20 +35,23 @@ FM synthesis is [opal](https://github.com/RealBitdancer/opal) via
 Every meter and spectrum band comes from chip or PCM state, measured before
 output volume and mute. Muting playback does not stop the display.
 
-**Stream visualizer** (DRO, VGM, IMF, and the other stream formats): live OPL
-voices beside the PCM spectrum, with stereo meters and recent register writes.
+**Stream visualizer** shows live OPL voices beside the PCM spectrum for
+DRO, VGM, IMF, Ultima VI and the other stream formats. It also shows stereo
+meters and recent register writes.
 Left/Right pages the hardware voices when the terminal cannot show them all.
 
 ![Stream visualizer](doc/img/stream.png)
 
-**Tracker visualizer** (HSC, HSP, RAD, A2M/A2T, LDS, and XSM): pattern, order list,
-instruments, and OPL channel meters.
+**Tracker visualizer** shows patterns, orders, instruments and OPL channel
+meters. It handles HSC, HSP, MTK, RAD, A2M/A2T, LDS, XSM, AMD/XMS, SA2/SAT,
+MAD, DFM, MTR, DTM, CFF, FMC, AdTrack, BMF, AdLib S3M, FMK, DMO, PIS and MKJ.
 
 ![Tracker visualizer](doc/img/tracker.png)
 
-**Sequence visualizer** (ADL, BAM, CMF, JBM, KSM, LAA, Lucasfilm AD, MusicV,
-ROL, SCI0, XMI, and voice programs): channel meters, live notes, spectrum, and
-events. BAM, JBM, and MusicV have command lists with byte offsets.
+**Sequence visualizer** shows channel meters, live notes, the spectrum and
+events for ADL, BAM, CMF, D00, HERAD, JBM, KSM, LAA, Lucasfilm AD, MUS/IMS,
+MusicV, ROL, SCI0, SOP and XMI. BAM, D00, JBM and MusicV have command lists
+with byte offsets.
 
 ![Sequence visualizer](doc/img/sequence.png)
 
@@ -42,8 +60,9 @@ macro, event, and chip details. Backtick changes sections. Up and Down scroll,
 Left and Right pan, and the mouse wheel scrolls. Escape, I, or the close
 button dismisses it.
 
-Themes so far are Cyberpunk, High Contrast, LCD Ink, Midnight Azure (default), Neo Tokyo,
-and Tron Ares. T in the menu opens the theme browser.
+Press **T** in the menu to open the theme browser. The themes are Cyberpunk,
+Halloween, High Contrast, LCD Ink, Midnight Azure (default), Neo Tokyo, Toxic,
+and Tron Ares.
 
 ## Why it exists
 
@@ -67,7 +86,7 @@ Contributions of the same kind are welcome (see
 
 ## Supported formats
 
-sehnsucht registers twenty-three format families. Aliases and compressed wrappers
+sehnsucht registers forty-four format families. Aliases and compressed wrappers
 share their parent decoder. The list, including companion-file requirements,
 is in [Supported formats](doc/supported-formats.md).
 
@@ -94,9 +113,9 @@ both ends. Off, the list plays through once and parks on the last track.
 Space replays that last song. Shuffle (**S**) builds a random order with
 no repeats until the list is exhausted. **]** and **[** skip.
 
-Played rows this session dim. Failed loads are marked with ✗ and skipped.
-Enter on a marked row retries it. A load failure never quits a running
-session.
+Played entries have dimmed numbers. The player marks failed entries with
+✗ and skips them. Press Enter to retry one. A load failure never quits a
+running session.
 
 ## Remote files
 
@@ -108,10 +127,12 @@ server that keeps delivering is not.
 A playlist entry of the form `archive.zip/inner.ext` is a zip member. The
 player GETs that full path first, so Archive.org and DiscMaster keep working
 as they do today. If the host returns an error, sehnsucht fetches the zip
-and unpacks the member in memory. The zip is cached for later members of
-the same archive. The archive and extracted member each have a 16 MiB limit.
-Stored and deflated members are supported. ZIP64 is not. Downloads remain in
-memory.
+and unpacks the member in memory. If the exact path is absent, the player
+can open one more zip inside it, as in `Note10b2.zip/sopmusic.zip/ST_TRIUM.SOP`.
+The player caches up to four archives. The outer and inner zip each use
+one slot. Each archive and extracted member has a 16 MiB limit.
+The player reads stored and deflated members. It does not read ZIP64
+archives.
 
 Formats with companion banks fetch them beside the song. Named resources
 have a combined 64 MiB limit. See the individual
@@ -133,14 +154,14 @@ once.
 
 ## Building
 
-Requires **Zig 0.17.0** (see `.minimum_zig_version` in `build.zig.zon`).
+Building from source requires **Zig 0.17.1**. Zig fetches the dependencies
+listed in `build.zig.zon` on the first build.
 
 ```sh
 zig build                 # -> zig-out/bin/sehnsucht[.exe]
 ```
 
-Default optimize mode is **safe** (ReleaseSafe before Zig 0.17). Dependencies are fetched on first
-build.
+The default optimization mode is **safe** (ReleaseSafe before Zig 0.17).
 
 The UI uses truecolor (24-bit SGR). It has no 256-color or 16-color palette
 fallback. A terminal without truecolor support may display it in monochrome.
@@ -151,8 +172,8 @@ They include the executable, documentation, license notices, and sample playlist
 
 ## Sample playlists
 
-The lists under `playlists/` contain remote URLs and need network access.
-The catalog is in [playlists/playlists.md](playlists/playlists.md).
+The [playlist catalog](playlists/playlists.md) lists the remote tracks
+by format. To play Bitdance from the source tree, run
 
 ```sh
 zig build run -- playlists/bitdance.m3u
@@ -176,8 +197,8 @@ sehnsucht --help              # -h works too
 A playlist or directory must be the only argument. Wildcards are the shell's
 job, so cmd.exe users must list files explicitly.
 
-`--track` selects a one-based member of an AudioT, ADL, or XMI archive. An index
-beyond the last member selects the last member.
+`--track` selects a one-based member of an AudioT, ADL, or XMI archive, or a
+D00 subsong. An index beyond the last member selects the last member.
 
 ### In-player keys
 
@@ -190,7 +211,7 @@ and every focus state. Nothing else in the player binds them.
 | + / - | Volume up / down, 2.4 dB per press (`=` is also `+`) |
 | M | Mute / unmute |
 | R | Cycle IMF/WLF/AudioT tick rate 280 → 560 → 700 (rate-adjustable sources only). Replay and archive steps keep the choice |
-| `,` / `.` | Previous / next music track in an AudioT, ADL, or XMI archive (multi-track only) |
+| `,` / `.` | Previous / next music track in an AudioT, ADL, or XMI archive, or a D00 subsong (multi-track only) |
 | `]` | Next track (playlists only) |
 | `[` | Previous track (playlists only) |
 | S | Toggle shuffle (playlists) |

@@ -1,0 +1,11 @@
+#EXTM3U
+#PLAYLIST:DeFy Adlib Tracker
+# Remote DTM set from Modland. Modules from DeFy Adlib Tracker. Other
+# .dtm trackers are not in this list.
+
+#EXTINF:-1,Hector - Dtm Track 2
+https://modland.com/pub/modules/Ad%20Lib/DeFy%20AdLib%20Tracker/Hector/dtm%20track%202.dtm
+#EXTINF:-1,Hector - Dtm Track 3
+https://modland.com/pub/modules/Ad%20Lib/DeFy%20AdLib%20Tracker/Hector/dtm%20track%203.dtm
+#EXTINF:-1,Hector - Infopack Track
+https://modland.com/pub/modules/Ad%20Lib/DeFy%20AdLib%20Tracker/Hector/infopack%20track.dtm

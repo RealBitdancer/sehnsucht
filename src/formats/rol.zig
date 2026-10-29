@@ -13,7 +13,7 @@ const cp437 = @import("../cp437.zig");
 pub const format_name = "ROL";
 pub const extensions = &.{".rol"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 pub const format = fmt.Format.init(@This());
 
 const max_events_per_step: u32 = 4096;
@@ -134,7 +134,7 @@ const Source = struct {
         self.tick = 0;
         self.cursor = 0;
         self.rhythm_bits = if (self.rhythm) 0x20 else 0;
-        chip.writeReg(1, 0x20);
+        fm.enableWaveSelect(chip);
         chip.writeReg(0xbd, self.rhythm_bits);
         for (0..9) |ch| fm.off(chip, @intCast(ch));
         if (self.rhythm) tuneTom(chip, 36);
@@ -233,11 +233,13 @@ const Source = struct {
     }
 
     pub fn sequenceView(self: *Source) view.SequenceView {
-        return .{ .ctx = self, .kind = .linear_midi, .track_count = if (self.rhythm) 11 else 9, .channel_count = if (self.rhythm) 11 else 9, .tick_rate = @intFromFloat(self.base_tempo * @as(f32, @floatFromInt(self.ticks_per_beat)) / 60), .length_ticks = self.length, .track = track, .eventsInRange = eventsInRange, .eventAt = eventAt, .event_count = @intCast(self.events.len) };
+        return .init(self, .{ .kind = .linear_midi, .track_count = if (self.rhythm) 11 else 9, .channel_count = if (self.rhythm) 11 else 9, .tick_rate = @intFromFloat(self.base_tempo * @as(f32, @floatFromInt(self.ticks_per_beat)) / 60), .length_ticks = self.length, .event_count = @intCast(self.events.len) });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = @intCast(self.instruments.len), .get = instrument };
+        return .init(self, .{
+            .count = @intCast(self.instruments.len),
+        });
     }
 
     pub fn deinit(self: *Source, gpa: std.mem.Allocator) void {
@@ -245,77 +247,55 @@ const Source = struct {
         gpa.free(self.instruments);
         gpa.destroy(self);
     }
-};
 
-fn source(ptr: *anyopaque) *Source {
-    return @ptrCast(@alignCast(ptr));
-}
-
-fn track(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self = source(ptr);
-    if (index >= self.names.len) return .{};
-    return .{ .name = self.names[index].slice(), .channel = @intCast(index), .kind = if (self.rhythm and index >= 6) .drum else .melodic };
-}
-
-fn instrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self = source(ptr);
-    if (index >= self.instruments.len) return .{};
-    const ins = &self.instruments[index];
-    return .{ .name = ins.label.slice(), .patch = .{ .opl_2op = ins.patch } };
-}
-
-fn eventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self = source(ptr);
-    if (index >= self.events.len) return .{};
-    const ev = self.events[index];
-    var out = view.SequenceEvent{ .tick = ev.tick, .instr_index = index, .channel = ev.channel, .track = ev.channel };
-    switch (ev.kind) {
-        .note, .off => {
-            out.kind = if (ev.kind == .note) .note_on else .note_off;
-            out.payload = .{ .note = .{ .note = @intFromFloat(ev.value), .velocity = if (ev.kind == .note) 127 else 0 } };
-        },
-        .instrument => {
-            out.kind = .program;
-            out.payload = .{ .program = @intFromFloat(ev.value) };
-        },
-        .volume => {
-            out.kind = .control;
-            out.payload = .{ .control = .{ .cc = 7, .value = @intFromFloat(@round(ev.value * 127)) } };
-        },
-        .pitch => {
-            out.kind = .pitch_bend;
-            out.payload = .{ .pitch_bend = bendValue(ev.value) };
-        },
-        .tempo => {
-            out.track = view.sequence_unassigned;
-            out.kind = .tempo;
-            out.payload = .{ .tempo = @intFromFloat(self.base_tempo * ev.value) };
-        },
+    pub fn trackAt(self: *Source, index: u16) view.SequenceTrack {
+        if (index >= self.names.len) return .{};
+        return .{ .name = self.names[index].slice(), .channel = @intCast(index), .kind = if (self.rhythm and index >= 6) .drum else .melodic };
     }
-    return out;
-}
 
-fn eventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self = source(ptr);
-    var range = view.EventRange{};
-    var lo: usize = 0;
-    var hi = self.events.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (self.events[mid].tick < tick0) lo = mid + 1 else hi = mid;
-    }
-    while (lo < self.events.len and self.events[lo].tick < tick1) : (lo += 1) {
-        if (range.written < dest.len) {
-            dest[range.written] = eventAt(ptr, @intCast(lo));
-            range.written += 1;
+    pub fn eventAt(self: *Source, index: u32) view.SequenceEvent {
+        if (index >= self.events.len) return .{};
+        const ev = self.events[index];
+        var out = view.SequenceEvent{ .tick = ev.tick, .instr_index = index, .channel = ev.channel, .track = ev.channel };
+        switch (ev.kind) {
+            .note, .off => {
+                out.kind = if (ev.kind == .note) .note_on else .note_off;
+                out.payload = .{ .note = .{ .note = @intFromFloat(ev.value), .velocity = if (ev.kind == .note) 127 else 0 } };
+            },
+            .instrument => {
+                out.kind = .program;
+                out.payload = .{ .program = @intFromFloat(ev.value) };
+            },
+            .volume => {
+                out.kind = .control;
+                out.payload = .{ .control = .{ .cc = 7, .value = @intFromFloat(@round(ev.value * 127)) } };
+            },
+            .pitch => {
+                out.kind = .pitch_bend;
+                out.payload = .{ .pitch_bend = bendValue(ev.value) };
+            },
+            .tempo => {
+                out.track = view.sequence_unassigned;
+                out.kind = .tempo;
+                out.payload = .{ .tempo = @intFromFloat(self.base_tempo * ev.value) };
+            },
         }
-        range.total_in_range += 1;
+        return out;
     }
-    return range;
-}
+
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
+        if (index >= self.instruments.len) return .{};
+        const ins = &self.instruments[index];
+        return .{ .name = ins.label.slice(), .patch = .{ .opl_2op = ins.patch } };
+    }
+};
 
 pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fmt.MusicSource {
     if (!recognizes(data)) return null;
+    return decode(gpa, data, ctx) catch |err| return binary.musicError(err);
+}
+
+fn decode(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !fmt.MusicSource {
     if (data.len < 199) return error.InvalidMusicData;
     const ticks_per_beat = fmt.readU16Le(data, 44);
     if (ticks_per_beat == 0 or data[53] > 1) return error.InvalidMusicData;
@@ -324,13 +304,13 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
     if (instruments.len == 0) return error.InvalidRolBank;
     var events: std.ArrayList(Event) = .empty;
     defer events.deinit(gpa);
-    var reader = binary.Reader{ .data = data, .pos = 197 };
-    const tempo = try reader.float();
+    var reader: std.Io.Reader = .fixed(data[197..]);
+    const tempo = try binary.finiteFloat(&reader);
     if (tempo < 1 or tempo > 1000) return error.InvalidMusicData;
-    const tempo_count = try reader.int(u16);
+    const tempo_count = try reader.takeInt(u16, .little);
     for (0..tempo_count) |_| {
-        const tick = try reader.int(u16);
-        const value = try reader.float();
+        const tick = try reader.takeInt(u16, .little);
+        const value = try binary.finiteFloat(&reader);
         if (value < 0.01 or value > 10) return error.InvalidMusicData;
         try events.append(gpa, .{ .tick = tick, .kind = .tempo, .value = value });
     }
@@ -340,12 +320,12 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
         const ch: u8 = @intCast(i);
         const used = data[53] == 0 or ch < 9;
         names[i] = .parse(try reader.take(15));
-        const ticks = try reader.int(u16);
+        const ticks = try reader.takeInt(u16, .little);
         if (used) length = @max(length, ticks);
         var tick: u32 = 0;
         while (tick < ticks) {
-            const note = try reader.int(u16);
-            const duration = try reader.int(u16);
+            const note = try reader.takeInt(u16, .little);
+            const duration = try reader.takeInt(u16, .little);
             if (duration == 0 or note > 127) return error.InvalidMusicData;
             if (used) {
                 try events.append(gpa, .{ .tick = tick, .channel = ch, .kind = if (note == 0) .off else .note, .value = @floatFromInt(note) });
@@ -354,19 +334,19 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
             tick += duration;
         }
         _ = try reader.take(15);
-        const count = try reader.int(u16);
+        const count = try reader.takeInt(u16, .little);
         for (0..count) |_| {
-            const at = try reader.int(u16);
+            const at = try reader.takeInt(u16, .little);
             const name = binary.text(try reader.take(9));
             _ = try reader.take(3);
             if (used) try events.append(gpa, .{ .tick = at, .channel = ch, .kind = .instrument, .value = @floatFromInt(try findInstrument(instruments, name)) });
         }
         for (0..2) |kind| {
             _ = try reader.take(15);
-            const n = try reader.int(u16);
+            const n = try reader.takeInt(u16, .little);
             for (0..n) |_| {
-                const at = try reader.int(u16);
-                const value = try reader.float();
+                const at = try reader.takeInt(u16, .little);
+                const value = try binary.finiteFloat(&reader);
                 if (kind != 0 and (value < 0 or value > 2)) return error.InvalidMusicData;
                 if (used) try events.append(gpa, .{ .tick = at, .channel = ch, .kind = if (kind == 0) .volume else .pitch, .value = if (kind == 0) std.math.clamp(value, 0, 1) else value });
             }
@@ -477,24 +457,9 @@ test "ROL neutral pitch publishes the MIDI centre bend" {
         .rhythm = false,
     };
     try std.testing.expectEqual(@as(u16, 8192), self.sequenceState().slots[0].bend);
-    try std.testing.expectEqual(@as(u16, 8192), eventAt(&self, 0).payload.pitch_bend);
-    try std.testing.expectEqual(@as(u16, 16383), eventAt(&self, 1).payload.pitch_bend);
+    try std.testing.expectEqual(@as(u16, 8192), self.eventAt(0).payload.pitch_bend);
+    try std.testing.expectEqual(@as(u16, 16383), self.eventAt(1).payload.pitch_bend);
 }
-
-const RegRec = struct {
-    regs: [256]u8 = @splat(0),
-    fn write(ptr: *anyopaque, reg: u16, val: u8) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        if (reg < self.regs.len) self.regs[reg] = val;
-    }
-    fn flush(_: *anyopaque) void {}
-    fn chip(self: *@This()) fmt.Chip {
-        return .{ .ptr = self, .vtable = &.{ .writeReg = write, .flush = flush } };
-    }
-    fn frequency(self: *const @This(), channel: u8) u16 {
-        return @as(u16, self.regs[0xb0 + channel] & 0x1f) << 8 | self.regs[0xa0 + channel];
-    }
-};
 
 test "ROL pitch events bend one semitone each way" {
     var events = [_]Event{
@@ -512,7 +477,7 @@ test "ROL pitch events bend one semitone each way" {
         .length = 100,
         .rhythm = false,
     };
-    var rec = RegRec{};
+    var rec = fmt.TestChip{};
     self.reset(rec.chip());
     _ = self.step(rec.chip());
     try std.testing.expectEqual(fm.frequency(60), rec.frequency(0));
@@ -540,7 +505,7 @@ test "ROL rhythm drums keep the driver tom tuning until a tom note retunes them"
         .length = 100,
         .rhythm = true,
     };
-    var rec = RegRec{};
+    var rec = fmt.TestChip{};
     self.reset(rec.chip());
     _ = self.step(rec.chip());
     try std.testing.expectEqual(fm.frequency(36), rec.frequency(8));

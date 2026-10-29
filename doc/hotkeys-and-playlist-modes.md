@@ -13,7 +13,7 @@ Ctrl+C always quits.
 | - | Lower volume | Above 0%, or muted |
 | M | Mute / unmute | A track is loaded |
 | R | Cycle 280, 560, and 700 Hz | The source supports rate changes |
-| `,` / `.` | Previous / next archive member, wrapping | The archive has more than one member |
+| `,` / `.` | Previous / next archive member or D00 subsong, wrapping | The file has more than one track |
 | `[` / `]` | Previous / next playlist entry | A playable target exists in that direction |
 | L | Toggle playlist loop | The playlist has more than one entry |
 | S | Toggle shuffle | The playlist has more than one entry |
@@ -66,7 +66,7 @@ failed. Enter in Theme applies the selected theme. The active theme is marked.
 Opening a music file from Browse detaches playback from the current playlist.
 The list and its shuffle/loop settings remain available. Song end does not
 advance a detached session or mark playlist rows. `]` and `[` still move
-through the list, and a track that loads is marked played.
+through the list.
 
 ## Visualizer navigation
 
@@ -171,11 +171,9 @@ has failed.
 
 ## Markers, cursor, and failures
 
-A successfully loaded playlist entry is marked played for the session. Its
-number dims on an ordinary row. This records a playback load, not whether the
-speakers produced sound. Selection and current-playback styles take precedence.
-Played flags survive shuffle and loop changes and reset when the list is
-replaced. They are not saved between sessions.
+The player marks an entry as played when playback starts. Its number dims
+unless the entry is selected or playing. The marks survive shuffle and loop
+changes. Replacing the playlist or closing the player clears them.
 
 A failed load marks the entry with a themed failure symbol and dimmed text.
 Automatic advance and skips pass over marked entries. Enter retries one, and
@@ -208,11 +206,12 @@ Additional Previous/Next presses while a playlist advance is pending add
 skips. Each press advances another candidate. A slow fetch therefore does not
 trap navigation on its original target.
 
-AudioT, ADL, and XMI expose archive members. The header format tag shows the
-one-based member number and count even when a playlist title overrides the
-track name. Comma and period wrap within the archive. ADL and XMI select a
-member from the loaded source using a fresh chip. AudioT reloads because it
-keeps only the selected IMF stream.
+AudioT, ADL, and XMI expose archive members, and D00 exposes its subsongs the
+same way. The header format tag shows the one-based member number and count
+even when a playlist title overrides the track name. Comma and period wrap
+within the archive. ADL, XMI, and D00 select a member from the loaded source
+using a fresh chip. AudioT reloads because it keeps only the selected IMF
+stream.
 
 During a same-file reload, extra archive-key presses update the pending member.
 They do not retarget a load that is opening a different file. Rate overrides

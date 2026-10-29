@@ -5,13 +5,16 @@
 
 const std = @import("std");
 const fmt = @import("../format.zig");
+const operator_offsets = @import("../fm.zig").operator_offsets;
+const lzw = @import("../lzw.zig");
 const cp437 = @import("../cp437.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "A2M";
+pub const invalid_file = fmt.invalidFile(error.InvalidA2m, "A2M/A2T");
 pub const extensions = &.{ ".a2m", ".a2t" };
 pub const visualizer_name = "tracker";
-pub const view_caps = view.ViewCaps{ .pattern = true, .order = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 
 pub fn labelForPath(path: []const u8) []const u8 {
     return if (std.ascii.eqlIgnoreCase(fmt.extensionOf(path), ".a2t")) "A2T" else format_name;
@@ -24,9 +27,8 @@ const macro_bytes = 3831;
 const pitch_macro_bytes = 521;
 const modern_pattern_bytes = max_channels * 256 * 6;
 const columns = [_]view.ColumnId{ .note, .instrument, .effect, .effect2 };
-const frequencies = [_]u16{ 343, 363, 385, 408, 432, 458, 485, 514, 544, 577, 611, 647 };
+const frequencies = @import("../fm.zig").fnum_notes_343;
 const voice_order = [_]u16{ 3, 0, 4, 1, 5, 2, 6, 7, 8, 0x103, 0x100, 0x104, 0x101, 0x105, 0x102, 0x106, 0x107, 0x108 };
-const operator_offsets = [_]u8{ 0, 1, 2, 8, 9, 10, 16, 17, 18 };
 
 const Text = struct {
     bytes: [126]u8 = undefined,
@@ -254,7 +256,7 @@ const CompressionError = error{InvalidA2mCompression};
 fn unpack(version: u8, source: []const u8, dest: []u8) !usize {
     return switch (version) {
         1, 5 => sixpack(source, dest),
-        2, 6 => lzw(source, dest),
+        2, 6 => lzw.decode(13, source, dest) catch error.InvalidA2mCompression,
         3, 7 => lzss(source, dest),
         4, 8 => blk: {
             if (source.len > dest.len) return error.InvalidA2mCompression;
@@ -336,62 +338,6 @@ fn lzss(source: []const u8, dest: []u8) CompressionError!usize {
         }
     }
     return output.len;
-}
-
-fn lzw(source: []const u8, dest: []u8) CompressionError!usize {
-    var output: Output = .{ .bytes = dest };
-    var prefixes: [8192]u16 = undefined;
-    var suffixes: [8192]u8 = undefined;
-    var stack: [8192]u8 = undefined;
-    var bit_position: usize = 0;
-    var width: u4 = 9;
-    var next: u16 = 258;
-    var previous: ?u16 = null;
-    var first: u8 = 0;
-    while (true) {
-        if (width > source.len * 8 - bit_position) return error.InvalidA2mCompression;
-        var code: u16 = 0;
-        for (0..width) |bit| {
-            code |= @as(u16, (source[bit_position / 8] >> @as(u3, @intCast(bit_position % 8))) & 1) << @intCast(bit);
-            bit_position += 1;
-        }
-        if (code == 257) return output.len;
-        if (code == 256) {
-            width = 9;
-            next = 258;
-            previous = null;
-            continue;
-        }
-        if (code > next or (previous == null and code >= 256)) return error.InvalidA2mCompression;
-        const current = code;
-        var length: usize = 0;
-        if (code == next) {
-            stack[length] = first;
-            length += 1;
-            code = previous orelse return error.InvalidA2mCompression;
-        }
-        while (code >= 258) {
-            if (code >= next or code >= prefixes.len or length == stack.len) return error.InvalidA2mCompression;
-            stack[length] = suffixes[code];
-            length += 1;
-            code = prefixes[code];
-        }
-        if (code >= 256) return error.InvalidA2mCompression;
-        first = @intCast(code);
-        try output.byte(first);
-        while (length > 0) {
-            length -= 1;
-            try output.byte(stack[length]);
-        }
-        if (previous) |prefix| {
-            if (next >= prefixes.len) return error.InvalidA2mCompression;
-            prefixes[next] = prefix;
-            suffixes[next] = first;
-            next += 1;
-            if (next == @as(u16, 1) << width and width < 13) width += 1;
-        }
-        previous = current;
-    }
 }
 
 const Output = struct {
@@ -1911,7 +1857,7 @@ const Source = struct {
             .title = if (self.song.title.len == 0) null else self.song.title.slice(),
             .title_embedded = self.song.title.len != 0,
             .artist = if (self.song.artist.len == 0) null else self.song.artist.slice(),
-            .opl3 = self.song.version >= 5,
+            .chip = if (self.song.version >= 5) .opl3 else .opl2,
             .system = if (self.song.version >= 5) "OPL3" else "OPL2",
             .loop = true,
         };
@@ -1950,8 +1896,7 @@ const Source = struct {
     }
 
     pub fn patternView(self: *Source) view.PatternView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .grid = .shared_pattern,
             .occupancy = .independent,
             .columns = if (self.song.modern()) &columns else columns[0..3],
@@ -1961,23 +1906,23 @@ const Source = struct {
             .rows_per_pattern = self.song.rows,
             .num_patterns = self.song.patternSpan(),
             .fnum_notes = &frequencies,
-            .cell = viewCell,
-            .channelInfo = viewChannel,
-            .effectLexicon = effectDescription,
-            .patternName = patternName,
-        };
+        });
     }
 
     pub fn orderView(self: *Source) view.OrderView {
-        return .{ .ctx = self, .len = order_count, .kind = .shared_index, .entry = orderEntry };
+        return .init(self, .{
+            .len = order_count,
+            .kind = .shared_index,
+        });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = @as(u16, self.song.instrument_count) + 1, .get = instrumentInfo, .macroStep = macroStep };
+        return .init(self, .{
+            .count = @as(u16, self.song.instrument_count) + 1,
+        });
     }
 
-    fn viewCell(ptr: *anyopaque, pattern: u16, row: u16, channel: u16) view.Cell {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn cellAt(self: *Source, pattern: u16, row: u16, channel: u16) view.Cell {
         if (pattern >= self.song.pattern_count) return .{};
         const event = self.song.event(@intCast(pattern), row, channel);
         const value = if (event.note > 0x90 and event.note != 255) event.note - 0x90 else event.note;
@@ -1991,8 +1936,7 @@ const Source = struct {
         };
     }
 
-    fn viewChannel(ptr: *anyopaque, channel: u16) view.ChannelInfo {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn channelInfo(self: *Source, channel: u16) view.ChannelInfo {
         if (channel >= self.song.channels) return .{ .present = false };
         const paired_channel = self.paired(channel);
         const high = channel % 9 % 2 == 0;
@@ -2005,22 +1949,19 @@ const Source = struct {
         };
     }
 
-    fn patternName(ptr: *anyopaque, index: u16) []const u8 {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn patternName(self: *Source, index: u16) []const u8 {
         if (index >= self.song.pattern_count) return "";
         return self.song.pattern_names[index].slice();
     }
 
-    fn orderEntry(ptr: *anyopaque, index: u16) view.OrderEntry {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn orderEntry(self: *Source, index: u16) view.OrderEntry {
         if (index >= order_count) return .{ .kind = .end };
         const entry = self.song.orders()[index];
         if (entry >= 128) return .{ .kind = .jump, .jump_to = entry & 0x7f };
         return .{ .kind = .pattern, .pattern = entry };
     }
 
-    fn instrumentInfo(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
         if (index == 0 or index > self.song.instrument_count) return .{};
         const number: u8 = @intCast(index);
         var result: view.InstrumentInfo = .{
@@ -2059,8 +2000,7 @@ const Source = struct {
         return result;
     }
 
-    fn macroStep(ptr: *anyopaque, index: u16, kind: view.MacroKind, step_index: u16) view.MacroStep {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn macroStep(self: *Source, index: u16, kind: view.MacroKind, step_index: u16) view.MacroStep {
         if (index == 0 or index > self.song.instrument_count) return .{};
         const fm = self.song.macro(@intCast(index));
         if (fm.len == 0) return .{};
@@ -2089,12 +2029,11 @@ const Source = struct {
             .{ .empty = false, .vib_delta = @bitCast(data[6 + @as(usize, step_index)]) };
     }
 
-    fn effectDescription(ptr: *anyopaque, code: u8, _: u16) view.EffectDesc {
-        const self: *Source = @ptrCast(@alignCast(ptr));
+    pub fn effectLexicon(self: *Source, code: u8, _: u16) view.EffectDesc {
         if (self.song.version < 5) {
             const legacy_names = [_][]const u8{ "arpeggio", "pitch up", "pitch down", "fine pitch up", "fine pitch down", "portamento", "portamento + volume", "vibrato", "vibrato + volume", "operator intensity", "instrument volume", "pattern break", "order jump", "speed", "tempo", "extended" };
             if (code >= legacy_names.len) return .{};
-            return .{ .letter = "0123456789ABCDEF"[code], .text = legacy_names[code] };
+            return .{ .letter = std.fmt.digitToChar(code, .upper), .text = legacy_names[code] };
         }
         if (self.song.version < 9 and code == 22) return .{ .letter = 'M', .text = "manual fine tune (up x, else down y)" };
         const names = [_][]const u8{

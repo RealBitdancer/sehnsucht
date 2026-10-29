@@ -6,12 +6,14 @@
 const std = @import("std");
 
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 
 pub const format_name = "ADL";
+pub const invalid_file = fmt.invalidFile(error.InvalidAdl, format_name);
 pub const extensions = &.{".adl"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(AdlSource);
 
 const tick_hz: u32 = 72;
 const voices = 9;
@@ -74,10 +76,7 @@ const Version = enum(u8) {
 
 const OpResult = enum { more, wait, wait_no_fx };
 
-const op_offset = [_]u8{ 0x00, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x10, 0x11, 0x12 };
-
 const Reg = struct {
-    const waveform_select: u16 = 0x01;
     const csw: u16 = 0x08;
     const char_base: u16 = 0x20;
     const level_base: u16 = 0x40;
@@ -479,7 +478,7 @@ const Driver = struct {
     num_programs: u16 = v23_programs,
     chip: fmt.Chip = fmt.noop_chip,
     cur_channel: u8 = 0,
-    cur_reg_off: u8 = 0,
+    cur_reg_off: u16 = 0,
     rnd: u16 = 0x1234,
     beat_divider: u8 = 0,
     beat_div_cnt: u8 = 0,
@@ -565,15 +564,15 @@ const Driver = struct {
         self.queue_start = 0;
         self.queue_end = 0;
         self.retry_sounds = false;
-        self.write(Reg.waveform_select, 0x20);
+        fm.enableWaveSelect(self.chip);
         self.write(Reg.csw, 0);
         self.write(Reg.rhythm, 0);
         self.initChannel(control_ch);
         var i: u8 = voices;
         while (i > 0) {
             i -= 1;
-            self.write(Reg.level_base + op_offset[i], 0x3f);
-            self.write(Reg.level_base + 3 + op_offset[i], 0x3f);
+            self.write(Reg.level_base + fm.operator_offsets[i], 0x3f);
+            self.write(Reg.level_base + 3 + fm.operator_offsets[i], 0x3f);
             self.initChannel(i);
         }
     }
@@ -604,7 +603,7 @@ const Driver = struct {
     fn initAdlibChannel(self: *Driver, ch: u8) void {
         if (ch >= voices) return;
         if (self.rhythm_bits != 0 and ch >= 6) return;
-        const off = op_offset[ch];
+        const off = fm.operator_offsets[ch];
         self.write(Reg.ad_base + off, 0xff);
         self.write(Reg.ad_base + 3 + off, 0xff);
         self.write(Reg.sr_base + off, 0xff);
@@ -684,7 +683,7 @@ const Driver = struct {
         return out | (c.op_level2 & 0xc0);
     }
 
-    fn setupInstrument(self: *Driver, reg_off: u8, off: u32, ch: u8) void {
+    fn setupInstrument(self: *Driver, reg_off: u16, off: u32, ch: u8) void {
         if (ch >= channels or self.cur_channel >= voices) return;
         const sd = self.sound_data;
         if (off + instrument_bytes > sd.len) return;
@@ -718,9 +717,9 @@ const Driver = struct {
 
     fn adjustVolume(self: *Driver, ch: u8) void {
         if (ch >= voices) return;
-        self.write(Reg.level_base + 3 + op_offset[ch], self.opLevel2(ch));
+        self.write(Reg.level_base + 3 + fm.operator_offsets[ch], self.opLevel2(ch));
         if (self.channels[ch].two_chan) {
-            self.write(Reg.level_base + op_offset[ch], self.opLevel1(ch));
+            self.write(Reg.level_base + fm.operator_offsets[ch], self.opLevel1(ch));
         }
     }
 
@@ -1196,7 +1195,7 @@ const Driver = struct {
         self.channels[ch].op_extra_level2 = 0;
         if (ch != control_ch) {
             self.channels[ch].reg_bx &= ~Reg.key_on;
-            const off = op_offset[ch];
+            const off = fm.operator_offsets[ch];
             self.write(Reg.feedback + ch, 0);
             self.write(Reg.level_base + 3 + off, 0x3f);
             self.write(Reg.sr_base + 3 + off, 0xff);
@@ -1258,18 +1257,18 @@ const Driver = struct {
         const saved_ch = self.cur_channel;
         const saved_off = self.cur_reg_off;
         self.cur_channel = 6;
-        self.cur_reg_off = op_offset[6];
+        self.cur_reg_off = fm.operator_offsets[6];
         if (self.getInstrument(values[0])) |off| self.setupInstrument(self.cur_reg_off, off, ch);
         self.op_level_bd = self.channels[ch].op_level2;
 
         self.cur_channel = 7;
-        self.cur_reg_off = op_offset[7];
+        self.cur_reg_off = fm.operator_offsets[7];
         if (self.getInstrument(values[1])) |off| self.setupInstrument(self.cur_reg_off, off, ch);
         self.op_level_hh = self.channels[ch].op_level1;
         self.op_level_sd = self.channels[ch].op_level2;
 
         self.cur_channel = 8;
-        self.cur_reg_off = op_offset[8];
+        self.cur_reg_off = fm.operator_offsets[8];
         if (self.getInstrument(values[2])) |off| self.setupInstrument(self.cur_reg_off, off, ch);
         self.op_level_tt = self.channels[ch].op_level1;
         self.op_level_cy = self.channels[ch].op_level2;
@@ -1320,11 +1319,11 @@ const Driver = struct {
     }
 
     fn applyRhythmOps(self: *Driver, ops: u8, v: u8, mode: RhythmMode) void {
-        if (ops & 1 != 0) self.rhythmLevel(v, &self.op_extra1_hh, &self.op_extra2_hh, self.op_level_hh, Reg.level_base + op_offset[7], mode);
-        if (ops & 2 != 0) self.rhythmLevel(v, &self.op_extra1_cy, &self.op_extra2_cy, self.op_level_cy, Reg.level_base + 3 + op_offset[8], mode);
-        if (ops & 4 != 0) self.rhythmLevel(v, &self.op_extra1_tt, &self.op_extra2_tt, self.op_level_tt, Reg.level_base + op_offset[8], mode);
-        if (ops & 8 != 0) self.rhythmLevel(v, &self.op_extra1_sd, &self.op_extra2_sd, self.op_level_sd, Reg.level_base + 3 + op_offset[7], mode);
-        if (ops & 16 != 0) self.rhythmLevel(v, &self.op_extra1_bd, &self.op_extra2_bd, self.op_level_bd, Reg.level_base + 3 + op_offset[6], mode);
+        if (ops & 1 != 0) self.rhythmLevel(v, &self.op_extra1_hh, &self.op_extra2_hh, self.op_level_hh, Reg.level_base + fm.operator_offsets[7], mode);
+        if (ops & 2 != 0) self.rhythmLevel(v, &self.op_extra1_cy, &self.op_extra2_cy, self.op_level_cy, Reg.level_base + 3 + fm.operator_offsets[8], mode);
+        if (ops & 4 != 0) self.rhythmLevel(v, &self.op_extra1_tt, &self.op_extra2_tt, self.op_level_tt, Reg.level_base + fm.operator_offsets[8], mode);
+        if (ops & 8 != 0) self.rhythmLevel(v, &self.op_extra1_sd, &self.op_extra2_sd, self.op_level_sd, Reg.level_base + 3 + fm.operator_offsets[7], mode);
+        if (ops & 16 != 0) self.rhythmLevel(v, &self.op_extra1_bd, &self.op_extra2_bd, self.op_level_bd, Reg.level_base + 3 + fm.operator_offsets[6], mode);
     }
 
     fn opRhythmLevel2(self: *Driver, values: []const u8) OpResult {
@@ -1378,7 +1377,7 @@ const Driver = struct {
             self.cur_channel = cidx;
             var c = &self.channels[cidx];
             if (c.dataptr == null) continue;
-            self.cur_reg_off = if (cidx == control_ch) 0 else op_offset[cidx];
+            self.cur_reg_off = if (cidx == control_ch) 0 else fm.operator_offsets[cidx];
             if (c.tempo_reset != 0) c.tempo = self.tempo;
 
             var result: OpResult = .wait;
@@ -1584,7 +1583,6 @@ const AdlSource = struct {
         return .{
             .title = self.title,
             .format_name = "ADL",
-            .opl3 = false,
             .system = "OPL2",
             .loop = true,
             .archive_track_count = self.music_count,
@@ -1628,26 +1626,19 @@ const AdlSource = struct {
     }
 
     pub fn sequenceView(self: *AdlSource) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .voice_programs,
             .track_count = channels,
             .channel_count = channels,
             .tick_rate = tick_hz,
             .length_ticks = 0,
-            .track = adlTrack,
-            .programAt = adlProgramAt,
-            .bytecodeWindow = adlBytecodeWindow,
-            .bytecodePage = adlBytecodePage,
-        };
+        });
     }
 
     pub fn instrumentBank(self: *AdlSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = adlInstrumentCount(self),
-            .get = adlInstrument,
-        };
+        });
     }
 
     pub fn deinit(self: *AdlSource, gpa: std.mem.Allocator) void {
@@ -1656,29 +1647,71 @@ const AdlSource = struct {
         if (self.title_stem) |t| gpa.free(t);
         gpa.destroy(self);
     }
-};
 
-fn adlTrack(_: *anyopaque, index: u16) view.SequenceTrack {
-    if (index >= channels) return .{};
-    return .{
-        .name = if (index == control_ch) "ctrl" else "",
-        .channel = @intCast(index),
-        .kind = if (index == control_ch) .control else .melodic,
-        .in_use = true,
-    };
-}
+    pub fn trackAt(_: *AdlSource, index: u16) view.SequenceTrack {
+        if (index >= channels) return .{};
+        return .{
+            .name = if (index == control_ch) "ctrl" else "",
+            .channel = @intCast(index),
+            .kind = if (index == control_ch) .control else .melodic,
+            .in_use = true,
+        };
+    }
+
+    pub fn programAt(self: *AdlSource, program: u16) []const u8 {
+        const off = programOffset(self.sound_data, program) orelse return &.{};
+        return self.sound_data[off..];
+    }
+
+    pub fn bytecodeWindow(self: *AdlSource, chan: u16, from: u32, dest: []view.SequenceEvent) view.EventRange {
+        return self.bytecodePage(chan, from, 0, dest);
+    }
+
+    pub fn bytecodePage(self: *AdlSource, chan: u16, from: u32, skip: u32, dest: []view.SequenceEvent) view.EventRange {
+        if (chan >= channels or from == view.sequence_pc_none) return .{};
+        const sd = self.sound_data;
+        if (from >= sd.len) return .{};
+        var pos: usize = from;
+        var written: u16 = 0;
+        var total: u32 = 0;
+        while (pos < sd.len) {
+            const ev = adlDecodeOne(sd, self.version, &pos, chan) orelse break;
+            total += 1;
+            if (total > skip and written < dest.len) {
+                dest[written] = ev;
+                written += 1;
+            }
+            if (ev.kind == .end) break;
+        }
+        return .{ .written = written, .total_in_range = total };
+    }
+
+    pub fn instrumentAt(self: *AdlSource, index: u16) view.InstrumentInfo {
+        const off = instrumentOffset(self, index) orelse return .{};
+        const sd = self.sound_data;
+        if (off + instrument_bytes > sd.len) return .{};
+        const inst = std.mem.bytesToValue(Instrument, sd[off..][0..instrument_bytes]);
+        return .{
+            .patch = .{ .opl_2op = .{
+                .ops = .{
+                    fmt.operatorParams(inst.mod_char, inst.mod_level, inst.mod_ad, inst.mod_sr, inst.mod_wave),
+                    fmt.operatorParams(inst.car_char, inst.car_level, inst.car_ad, inst.car_sr, inst.car_wave),
+                    .{},
+                    .{},
+                },
+                .op_count = 2,
+                .feedback = @truncate((inst.feedback >> 1) & 7),
+                .additive = inst.feedback & 1 != 0,
+            } },
+        };
+    }
+};
 
 fn programOffset(sd: []const u8, id: u16) ?u32 {
     if (@as(u32, id) * 2 + 1 >= sd.len) return null;
     const off = fmt.readU16Le(sd, @as(usize, id) * 2);
     if (off == 0 or off >= sd.len) return null;
     return off;
-}
-
-fn adlProgramAt(ptr: *anyopaque, program: u16) []const u8 {
-    const self: *AdlSource = @ptrCast(@alignCast(ptr));
-    const off = programOffset(self.sound_data, program) orelse return &.{};
-    return self.sound_data[off..];
 }
 
 fn branchTarget(sd: []const u8, after: usize, operand: i16, absolute: bool) u32 {
@@ -1792,30 +1825,6 @@ fn adlDecodeOne(sd: []const u8, version: Version, pos: *usize, chan: u16) ?view.
     return ev;
 }
 
-fn adlBytecodeWindow(ptr: *anyopaque, chan: u16, from: u32, dest: []view.SequenceEvent) view.EventRange {
-    return adlBytecodePage(ptr, chan, from, 0, dest);
-}
-
-fn adlBytecodePage(ptr: *anyopaque, chan: u16, from: u32, skip: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self: *AdlSource = @ptrCast(@alignCast(ptr));
-    if (chan >= channels or from == view.sequence_pc_none) return .{};
-    const sd = self.sound_data;
-    if (from >= sd.len) return .{};
-    var pos: usize = from;
-    var written: u16 = 0;
-    var total: u32 = 0;
-    while (pos < sd.len) {
-        const ev = adlDecodeOne(sd, self.version, &pos, chan) orelse break;
-        total += 1;
-        if (total > skip and written < dest.len) {
-            dest[written] = ev;
-            written += 1;
-        }
-        if (ev.kind == .end) break;
-    }
-    return .{ .written = written, .total_in_range = total };
-}
-
 fn instrumentLimit(self: *const AdlSource) u16 {
     return @min(256, self.version.programCount());
 }
@@ -1831,27 +1840,6 @@ fn adlInstrumentCount(self: *const AdlSource) u16 {
         if (instrumentOffset(self, @intCast(id)) != null) count = @intCast(id + 1);
     }
     return count;
-}
-
-fn adlInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *AdlSource = @ptrCast(@alignCast(ptr));
-    const off = instrumentOffset(self, index) orelse return .{};
-    const sd = self.sound_data;
-    if (off + instrument_bytes > sd.len) return .{};
-    const inst = std.mem.bytesToValue(Instrument, sd[off..][0..instrument_bytes]);
-    return .{
-        .patch = .{ .opl_2op = .{
-            .ops = .{
-                fmt.operatorParams(inst.mod_char, inst.mod_level, inst.mod_ad, inst.mod_sr, inst.mod_wave),
-                fmt.operatorParams(inst.car_char, inst.car_level, inst.car_ad, inst.car_sr, inst.car_wave),
-                .{},
-                .{},
-            },
-            .op_count = 2,
-            .feedback = @truncate((inst.feedback >> 1) & 7),
-            .additive = inst.feedback & 1 != 0,
-        } },
-    };
 }
 
 fn detectVersion(data: []const u8) ?Version {
@@ -2142,29 +2130,17 @@ test "adl selectArchiveTrack retargets in place" {
     try std.testing.expectEqual(@as(u8, 0), adl.driver.channels[0].op_extra_level2);
 }
 
-const RegRec = struct {
-    regs: [0x200]u8 = @splat(0),
-    fn write(ptr: *anyopaque, reg: u16, val: u8) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        if (reg < self.regs.len) self.regs[reg] = val;
-    }
-    fn flush(_: *anyopaque) void {}
-    fn chip(self: *@This()) fmt.Chip {
-        return .{ .ptr = self, .vtable = &.{ .writeReg = write, .flush = flush } };
-    }
-};
-
 test "adl rhythm setup levels come from the executing channel" {
     var sd: [8 + instrument_bytes]u8 = @splat(0);
     for (0..3) |i| std.mem.writeInt(u16, sd[i * 2 ..][0..2], 8, .little);
     sd[8 + 2] = 0x01;
     sd[8 + 5] = 0x10;
     sd[8 + 6] = 0x08;
-    var rec = RegRec{};
+    var rec = fmt.TestChip{};
     var driver = Driver{ .sound_data = &sd, .chip = rec.chip(), .num_programs = 0 };
     driver.channels[control_ch].volume_modifier = 0xff;
     _ = driver.opRhythmSetup(control_ch, &@as([9]u8, @splat(0)));
-    try std.testing.expect(rec.regs[Reg.level_base + 3 + op_offset[6]] != 0x3f);
+    try std.testing.expect(rec.regs[Reg.level_base + 3 + fm.operator_offsets[6]] != 0x3f);
     try std.testing.expectEqual(@as(u8, 0x01), rec.regs[Reg.feedback + 8]);
     try std.testing.expectEqual(@as(u8, 0x08), driver.op_level_cy);
     try std.testing.expect(driver.channels[control_ch].two_chan);
@@ -2190,7 +2166,7 @@ test "adl setup_program on the caller's own channel resets it and keeps the call
     std.mem.writeInt(u16, sd[0..2], 8, .little);
     sd[8] = 0;
     sd[9] = 1;
-    var rec = RegRec{};
+    var rec = fmt.TestChip{};
     var driver = Driver{ .sound_data = &sd, .chip = rec.chip(), .num_programs = 1 };
     driver.channels[0].dataptr = 12;
     driver.channels[0].priority = 0;
@@ -2285,7 +2261,7 @@ test "adl stops, clamped opcodes, and truncated operands end the window" {
     for (programs) |program| {
         var src = AdlSource{ .sample_rate = 44100, .version = .v3, .sound_data = program, .music_count = 1, .music_index = 0 };
         var dest: [8]view.SequenceEvent = undefined;
-        const range = adlBytecodePage(&src, 0, 0, 0, &dest);
+        const range = src.bytecodePage(0, 0, 0, &dest);
         try std.testing.expectEqual(@as(u16, 2), range.written);
         try std.testing.expectEqual(@as(u32, 2), range.total_in_range);
         try std.testing.expectEqual(view.SequenceEventKind.end, dest[1].kind);

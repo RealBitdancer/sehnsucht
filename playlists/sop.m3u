@@ -1,0 +1,46 @@
+#EXTM3U
+#PLAYLIST:Note Sequencer
+# The Note 1.0 Beta 2 music disk and two songs from the AdPlug test collection.
+
+#EXTINF:-1,Anthem to the Hell (PROGID21)
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/PROGID21.SOP
+#EXTINF:-1,Anthem to the Hell (PROGIDY1)
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/PROGIDY1.SOP
+#EXTINF:-1,Anthem to the Hell (PROGIDY)
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/PROGIDY.SOP
+#EXTINF:-1,ARYX
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ARYX.SOP
+#EXTINF:-1,BEAUTY
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/BEAUTY.SOP
+#EXTINF:-1,CR2
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/CR2.SOP
+#EXTINF:-1,Ending
+https://raw.githubusercontent.com/adplug/adplug/3d9457ac91121302a752577b2bf063b4aea202b8/test/testmus/ending.sop
+#EXTINF:-1,HI-NRG
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/HI-NRG.SOP
+#EXTINF:-1,Jesper Olsen - Like Galway
+https://raw.githubusercontent.com/adplug/adplug/3d9457ac91121302a752577b2bf063b4aea202b8/test/testmus/GALWAY.SOP
+#EXTINF:-1,MASTEROP
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/MASTEROP.SOP
+#EXTINF:-1,PLGROUND
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/PLGROUND.SOP
+#EXTINF:-1,Real McCoy - Another Night
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ANOTHER1.SOP
+#EXTINF:-1,Silhouetti - Asuenotobira
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_ASUE.SOP
+#EXTINF:-1,Silhouetti - Feel Like Dance
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_FEEL.SOP
+#EXTINF:-1,Silhouetti - Renainosainou
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_RENAI.SOP
+#EXTINF:-1,Silhouetti - Takarajima
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_TAKA.SOP
+#EXTINF:-1,Silhouetti - Triumph
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_TRIUM.SOP
+#EXTINF:-1,Silhouetti - Watasirasiku
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/ST_NADE.SOP
+#EXTINF:-1,Smells Like Teen Spirit (remix)
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/SMELL.SOP
+#EXTINF:-1,WARR
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/WARR.SOP
+#EXTINF:-1,WARREN
+https://adplug.github.io/library/files/Note10b2.zip/sopmusic.zip/WARREN.SOP

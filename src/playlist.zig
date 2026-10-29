@@ -57,12 +57,40 @@ fn resolveEntry(gpa: std.mem.Allocator, dir: []const u8, line: []const u8) ![]co
     return joined;
 }
 
-pub const Parsed = struct {
-    entries: []const []const u8,
-    titles: []const ?[]const u8,
-    rates: []const u32,
-    themes: []const ?u8,
-    name: ?[]const u8,
+pub const PlaylistEntry = struct {
+    path: []const u8,
+    title: ?[]const u8 = null,
+    rate: u32 = 0,
+    theme: ?u8 = null,
+    played: bool = false,
+    unplayable: bool = false,
+
+    fn deinit(self: PlaylistEntry, gpa: std.mem.Allocator) void {
+        gpa.free(self.path);
+        if (self.title) |title| gpa.free(title);
+    }
+};
+
+pub const Playlist = struct {
+    entries: []PlaylistEntry = &.{},
+    name: []const u8 = "",
+
+    pub fn fromPaths(gpa: std.mem.Allocator, paths: []const []const u8) !Playlist {
+        const entries = try gpa.alloc(PlaylistEntry, paths.len);
+        errdefer gpa.free(entries);
+        for (paths, entries, 0..) |path, *entry, i| {
+            errdefer for (entries[0..i]) |prev| prev.deinit(gpa);
+            entry.* = .{ .path = try gpa.dupe(u8, path) };
+        }
+        return .{ .entries = entries };
+    }
+
+    pub fn deinit(self: *Playlist, gpa: std.mem.Allocator) void {
+        for (self.entries) |entry| entry.deinit(gpa);
+        gpa.free(self.entries);
+        gpa.free(self.name);
+        self.* = .{};
+    }
 };
 
 const Extinf = struct {
@@ -127,127 +155,70 @@ fn playlistName(line: []const u8) ?[]const u8 {
     return name;
 }
 
-/// The `#EXTINF` line ahead of an entry. Its title is owned until an entry
-/// takes it, so a dropped entry has to release it.
-const Pending = struct {
-    title: ?[]const u8 = null,
-    rate: u32 = 0,
-    theme: ?u8 = null,
-
-    fn replace(self: *Pending, gpa: std.mem.Allocator, extinf: Extinf) !void {
-        const copy = if (extinf.title) |t| try gpa.dupe(u8, t) else null;
-        if (copy) |c| scrubControlBytes(c);
-        self.clear(gpa);
-        self.* = .{ .title = copy, .rate = extinf.rate, .theme = extinf.theme };
-    }
-
-    fn clear(self: *Pending, gpa: std.mem.Allocator) void {
-        if (self.title) |t| gpa.free(t);
-        self.* = .{};
-    }
-};
+fn copyLabel(gpa: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const copy = try gpa.dupe(u8, text);
+    scrubControlBytes(copy);
+    return copy;
+}
 
 pub fn parse(
     gpa: std.mem.Allocator,
     playlist_path: []const u8,
     data: []const u8,
-) !Parsed {
+) !Playlist {
     const dir = format.dirnameOf(playlist_path);
     const from_remote = remote.isRemotePath(playlist_path);
     const body = if (std.mem.startsWith(u8, data, "\xEF\xBB\xBF")) data[3..] else data;
 
-    var entries: std.ArrayList([]const u8) = .empty;
+    var entries: std.ArrayList(PlaylistEntry) = .empty;
     errdefer {
-        for (entries.items) |e| gpa.free(e);
+        for (entries.items) |entry| entry.deinit(gpa);
         entries.deinit(gpa);
     }
-    var titles: std.ArrayList(?[]const u8) = .empty;
-    errdefer {
-        for (titles.items) |t| if (t) |s| gpa.free(s);
-        titles.deinit(gpa);
-    }
-    var rates: std.ArrayList(u32) = .empty;
-    errdefer rates.deinit(gpa);
-    var entry_themes: std.ArrayList(?u8) = .empty;
-    errdefer entry_themes.deinit(gpa);
-    var pending: Pending = .{};
-    defer pending.clear(gpa);
+    var pending: Extinf = .{};
     var list_name: ?[]const u8 = null;
-    errdefer if (list_name) |s| gpa.free(s);
-
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) continue;
         if (line[0] == '#') {
             if (std.ascii.startsWithIgnoreCase(line, "#EXTINF:")) {
-                try pending.replace(gpa, parseExtinf(line));
-            } else if (playlistName(line)) |nm| {
-                const copy = try gpa.dupe(u8, nm);
-                scrubControlBytes(copy);
-                if (list_name) |old| gpa.free(old);
-                list_name = copy;
+                pending = parseExtinf(line);
+            } else if (playlistName(line)) |name| {
+                list_name = name;
             }
             continue;
         }
-        if (hasControlBytes(line)) {
-            pending.clear(gpa);
+        defer pending = .{};
+        if (hasControlBytes(line)) continue;
+        const path = resolveEntry(gpa, dir, line) catch |err| switch (err) {
+            error.InvalidFileUrl => continue,
+            error.OutOfMemory => return err,
+        };
+        if ((from_remote and !remote.isRemotePath(path)) or !isPlayableEntry(path)) {
+            gpa.free(path);
             continue;
         }
-        const entry = resolveEntry(gpa, dir, line) catch |err| switch (err) {
-            error.InvalidFileUrl => {
-                pending.clear(gpa);
-                continue;
-            },
-            error.OutOfMemory => |e| return e,
-        };
-        const reachable = !from_remote or remote.isRemotePath(entry);
-        if (!reachable or !isPlayableEntry(entry)) {
-            gpa.free(entry);
-            pending.clear(gpa);
-            continue;
-        }
-        entries.append(gpa, entry) catch |err| {
-            gpa.free(entry);
-            return err;
-        };
-        // The title's owner becomes `titles` the moment the append lands, so
-        // clear it before anything else can fail and free it twice.
-        try titles.append(gpa, pending.title);
-        pending.title = null;
-        try rates.append(gpa, pending.rate);
-        try entry_themes.append(gpa, pending.theme);
-        pending.rate = 0;
+        errdefer gpa.free(path);
+        try entries.ensureUnusedCapacity(gpa, 1);
+        entries.appendAssumeCapacity(.{
+            .path = path,
+            .title = if (pending.title) |title| try copyLabel(gpa, title) else null,
+            .rate = pending.rate,
+            .theme = pending.theme,
+        });
     }
-    const out_entries = try entries.toOwnedSlice(gpa);
-    errdefer {
-        for (out_entries) |e| gpa.free(e);
-        gpa.free(out_entries);
-    }
-    const out_titles = try titles.toOwnedSlice(gpa);
-    errdefer {
-        for (out_titles) |t| if (t) |s| gpa.free(s);
-        gpa.free(out_titles);
-    }
-    const out_rates = try rates.toOwnedSlice(gpa);
-    errdefer gpa.free(out_rates);
-    const out_themes = try entry_themes.toOwnedSlice(gpa);
-    return .{ .entries = out_entries, .titles = out_titles, .rates = out_rates, .themes = out_themes, .name = list_name };
+    const name = if (list_name) |label|
+        try copyLabel(gpa, label)
+    else
+        try format.dupeDisplayBasename(gpa, playlist_path);
+    errdefer gpa.free(name);
+    return .{ .entries = try entries.toOwnedSlice(gpa), .name = name };
 }
 
 fn isPlayableEntry(entry: []const u8) bool {
     if (remote.hasUrlScheme(entry) and !remote.isRemotePath(entry)) return false;
     return format.isPlayablePath(entry);
-}
-
-pub fn free(gpa: std.mem.Allocator, parsed: Parsed) void {
-    for (parsed.entries) |e| gpa.free(e);
-    gpa.free(parsed.entries);
-    for (parsed.titles) |t| if (t) |s| gpa.free(s);
-    gpa.free(parsed.titles);
-    gpa.free(parsed.rates);
-    gpa.free(parsed.themes);
-    if (parsed.name) |s| gpa.free(s);
 }
 
 pub const ListState = struct {
@@ -264,14 +235,11 @@ pub const ListState = struct {
         win: vaxis.Window,
         theme: Theme,
         arena: std.mem.Allocator,
-        list_name: []const u8,
-        entries: []const []const u8,
-        titles: []const ?[]const u8,
-        played: []const bool,
-        unplayable: []const bool,
+        list: *const Playlist,
         playing_index: ?usize,
     ) void {
         self.nav.key_hits = .{};
+        const entries = list.entries;
         const n = entries.len;
         const header_rows: u16 = 3;
         const with_bar = win.height >= header_rows + paint.key_bar_height + 1;
@@ -296,6 +264,7 @@ pub const ListState = struct {
         paint.listEnsureVisible(&self.nav.scroll, cursor, n, list_h);
         const first = self.nav.scroll;
 
+        const list_name = list.name;
         const plural: []const u8 = if (n == 1) "" else "s";
         const title = if (list_name.len > 0)
             arena.print("{s} · {d} track{s}", .{
@@ -336,7 +305,8 @@ pub const ListState = struct {
             const y = header_rows + row;
             const is_cursor = idx == cursor;
             const is_playing = if (playing) |p| idx == p else false;
-            const is_unplayable = idx < unplayable.len and unplayable[idx];
+            const entry = entries[idx];
+            const is_unplayable = entry.unplayable;
 
             const style = if (is_cursor)
                 theme.style(.list_cursor)
@@ -354,8 +324,7 @@ pub const ListState = struct {
             if (is_unplayable and !is_cursor) marker_style.fg = theme.style(.playlist_dead_mark).fg;
             paint.printAt(win, 0, y, marker, marker_style);
 
-            const is_played = idx < played.len and played[idx];
-            const num_style: vaxis.Style = if (is_played and !is_cursor and !is_playing and !is_unplayable)
+            const num_style: vaxis.Style = if (entry.played and !is_cursor and !is_playing and !is_unplayable)
                 theme.style(.playlist_played)
             else
                 style;
@@ -363,20 +332,18 @@ pub const ListState = struct {
             paint.printAt(win, marker_w, y, num, num_style);
 
             if (title_w > 0) {
-                const curated: ?[]const u8 = if (idx < titles.len) titles[idx] else null;
-                const name = curated orelse remote.displayBasename(arena, entries[idx]);
+                const name = entry.title orelse remote.displayBasename(arena, entry.path);
                 paint.printFit(win, title_x, y, name, title_w, style);
             }
 
             if (fmt_x < row_w) {
-                const fmt_label = formatLabel(arena, entries[idx]);
+                const fmt_label = formatLabel(arena, entry.path);
                 paint.printFit(win, fmt_x, y, fmt_label, row_w -| fmt_x, style);
             }
         }
 
         if (show_sb) paint.drawScrollbar(win, theme, header_rows, list_h, n, first);
-        const cursor_unplayable = cursor < unplayable.len and unplayable[cursor];
-        if (with_bar) drawKeyBar(win, theme, n, cursor, cursor_unplayable, &self.nav.key_hits);
+        if (with_bar) drawKeyBar(win, theme, n, cursor, entries[cursor].unplayable, &self.nav.key_hits);
     }
 };
 
@@ -427,6 +394,9 @@ test "format column labels come from the owning format" {
     try std.testing.expectEqualStrings("BAM", formatLabel(arena, "tune.bam"));
     try std.testing.expectEqualStrings("XSM", formatLabel(arena, "tune.xsm"));
     try std.testing.expectEqualStrings("CMF", formatLabel(arena, "tune.cmf"));
+    try std.testing.expectEqualStrings("MusicV", formatLabel(arena, "tune.wm"));
+    try std.testing.expectEqualStrings("SNG", formatLabel(arena, "tune.SNG"));
+    try std.testing.expectEqualStrings("M", formatLabel(arena, "BOOTUP.M"));
     try std.testing.expectEqualStrings("IMF", formatLabel(arena, "song.imf"));
     try std.testing.expectEqualStrings("WLF", formatLabel(arena, "a.wlf"));
     try std.testing.expectEqualStrings("ADLIB", formatLabel(arena, "menu.adlib"));
@@ -444,10 +414,12 @@ test "an unplayable playing row keeps its highlight under the marker" {
     defer arena_state.deinit();
     const theme = @import("theme.zig").default_theme;
 
-    const entries = [_][]const u8{ "a.imf", "b.imf", "c.imf" };
-    const unplayable = [_]bool{ false, true, true };
+    var tracks = try Playlist.fromPaths(gpa, &.{ "a.imf", "b.imf", "c.imf" });
+    defer tracks.deinit(gpa);
+    tracks.entries[1].unplayable = true;
+    tracks.entries[2].unplayable = true;
     var list: ListState = .{};
-    list.draw(win, theme, arena_state.allocator(), "", &entries, &.{}, &.{}, &unplayable, 1);
+    list.draw(win, theme, arena_state.allocator(), &tracks, 1);
 
     const playing = screen.readCell(0, 4).?;
     try std.testing.expectEqualStrings("▶", playing.char.grapheme);
@@ -467,11 +439,11 @@ fn parseOomBody(gpa: std.mem.Allocator) !void {
         \\song.imf
         \\
     ;
-    const parsed = try parse(gpa, "music/list.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "music/list.m3u", text);
+    defer parsed.deinit(gpa);
 }
 
-test "parse transfers pending title ownership safely on allocation failure" {
+test "parse cleans up paths, titles and name on allocation failure" {
     try std.testing.checkAllAllocationFailures(
         std.testing.allocator,
         parseOomBody,
@@ -482,13 +454,13 @@ test "parse transfers pending title ownership safely on allocation failure" {
 test "parse skips BOM, directives, comments, blanks, and CRLF" {
     const gpa = std.testing.allocator;
     const text = "\xEF\xBB\xBF#EXTM3U\r\n\r\n#EXTINF:123,Some Title\r\nsongs/a.hsc\r\n  b.vgm  \r\n";
-    const parsed = try parse(gpa, "music/list.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "music/list.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
-    try std.testing.expectEqualStrings("music/songs/a.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("music/b.vgm", parsed.entries[1]);
-    try std.testing.expectEqualStrings("Some Title", parsed.titles[0].?);
-    try std.testing.expect(parsed.titles[1] == null);
+    try std.testing.expectEqualStrings("music/songs/a.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("music/b.vgm", parsed.entries[1].path);
+    try std.testing.expectEqualStrings("Some Title", parsed.entries[0].title.?);
+    try std.testing.expect(parsed.entries[1].title == null);
 }
 
 test "EXTINF titles stay aligned across dropped entries" {
@@ -505,30 +477,30 @@ test "EXTINF titles stay aligned across dropped entries" {
         \\#EXTINF:5,Tail Without Entry
         \\
     ;
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 3), parsed.entries.len);
-    try std.testing.expectEqualStrings("Kept Title", parsed.titles[0].?);
-    try std.testing.expect(parsed.titles[1] == null);
-    try std.testing.expect(parsed.titles[2] == null);
+    try std.testing.expectEqualStrings("Kept Title", parsed.entries[0].title.?);
+    try std.testing.expect(parsed.entries[1].title == null);
+    try std.testing.expect(parsed.entries[2].title == null);
 }
 
 test "parse captures the #PLAYLIST name" {
     const gpa = std.testing.allocator;
     const with = "#EXTM3U\n#PLAYLIST:  Chip Hits \na.hsc\n";
-    const parsed = try parse(gpa, "x.m3u", with);
-    defer free(gpa, parsed);
-    try std.testing.expectEqualStrings("Chip Hits", parsed.name.?);
+    var parsed = try parse(gpa, "x.m3u", with);
+    defer parsed.deinit(gpa);
+    try std.testing.expectEqualStrings("Chip Hits", parsed.name);
 
     const without = "a.hsc\n";
-    const parsed2 = try parse(gpa, "x.m3u", without);
-    defer free(gpa, parsed2);
-    try std.testing.expect(parsed2.name == null);
+    var parsed2 = try parse(gpa, "x.m3u", without);
+    defer parsed2.deinit(gpa);
+    try std.testing.expectEqualStrings("x.m3u", parsed2.name);
 
     const tricky = "#playlist:First\n#PLAYLIST:Second\n#PLAYLIST:\na.hsc\n";
-    const parsed3 = try parse(gpa, "x.m3u", tricky);
-    defer free(gpa, parsed3);
-    try std.testing.expectEqualStrings("Second", parsed3.name.?);
+    var parsed3 = try parse(gpa, "x.m3u", tricky);
+    defer parsed3.deinit(gpa);
+    try std.testing.expectEqualStrings("Second", parsed3.name);
 }
 
 test "parseExtinf splits title and rate in one pass" {
@@ -574,16 +546,15 @@ test "parse keeps theme= aligned with entries" {
     const text =
         \\#EXTINF:-1 theme="Midnight Azure",Calm
         \\a.imf
-        \\#EXTINF:-1,Plain
         \\b.vgm
         \\
     ;
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
-    try std.testing.expectEqual(@as(usize, 2), parsed.themes.len);
-    try std.testing.expect(parsed.themes[0] != null);
-    try std.testing.expectEqualStrings("Midnight Azure", themes[parsed.themes[0].?].display_name);
-    try std.testing.expectEqual(@as(?u8, null), parsed.themes[1]);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
+    try std.testing.expect(parsed.entries[0].theme != null);
+    try std.testing.expectEqualStrings("Midnight Azure", themes[parsed.entries[0].theme.?].display_name);
+    try std.testing.expectEqual(@as(?u8, null), parsed.entries[1].theme);
 }
 
 test "parse keeps rate= aligned with entries" {
@@ -597,23 +568,23 @@ test "parse keeps rate= aligned with entries" {
         \\c.imf
         \\
     ;
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
-    try std.testing.expectEqual(@as(usize, 3), parsed.rates.len);
-    try std.testing.expectEqual(@as(u32, 700), parsed.rates[0]);
-    try std.testing.expectEqual(@as(u32, 0), parsed.rates[1]);
-    try std.testing.expectEqual(@as(u32, 280), parsed.rates[2]);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 3), parsed.entries.len);
+    try std.testing.expectEqual(@as(u32, 700), parsed.entries[0].rate);
+    try std.testing.expectEqual(@as(u32, 0), parsed.entries[1].rate);
+    try std.testing.expectEqual(@as(u32, 280), parsed.entries[2].rate);
 }
 
 test "parse keeps absolute entries and normalizes backslashes" {
     const gpa = std.testing.allocator;
     const text = "C:\\tunes\\a.imf\n/opt/tunes/b.dro\nsub\\c.hsc\n";
-    const parsed = try parse(gpa, "lists/all.m3u8", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "lists/all.m3u8", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 3), parsed.entries.len);
-    try std.testing.expectEqualStrings("C:/tunes/a.imf", parsed.entries[0]);
-    try std.testing.expectEqualStrings("/opt/tunes/b.dro", parsed.entries[1]);
-    try std.testing.expectEqualStrings("lists/sub/c.hsc", parsed.entries[2]);
+    try std.testing.expectEqualStrings("C:/tunes/a.imf", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("/opt/tunes/b.dro", parsed.entries[1].path);
+    try std.testing.expectEqualStrings("lists/sub/c.hsc", parsed.entries[2].path);
 }
 
 test "parse keeps fetchable URL entries absolute and drops other schemes" {
@@ -624,14 +595,14 @@ test "parse keeps fetchable URL entries absolute and drops other schemes" {
         \\ftp://ftp.modland.com/pub/modules/Ad%20Lib/x.hsc
         \\
     ;
-    const parsed = try parse(gpa, "music/modland.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "music/modland.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
     try std.testing.expectEqualStrings(
         "https://modland.com/pub/modules/Ad%20Lib/DOSBox/-%20unknown/dune1.dro",
-        parsed.entries[0],
+        parsed.entries[0].path,
     );
-    try std.testing.expectEqualStrings("HTTP://example.com/t.imf", parsed.entries[1]);
+    try std.testing.expectEqualStrings("HTTP://example.com/t.imf", parsed.entries[1].path);
 }
 
 test "parse translates file URLs to local paths and drops malformed ones" {
@@ -642,11 +613,11 @@ test "parse translates file URLs to local paths and drops malformed ones" {
         \\file://localhost
         \\
     ;
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
-    try std.testing.expectEqualStrings("C:/tunes/a b.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("/opt/tunes/c.dro", parsed.entries[1]);
+    try std.testing.expectEqualStrings("C:/tunes/a b.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("/opt/tunes/c.dro", parsed.entries[1].path);
 }
 
 test "remote playlists keep only http(s) entries" {
@@ -658,21 +629,21 @@ test "remote playlists keep only http(s) entries" {
         "C:\\local\\d.hsc\n" ++
         "/etc/e.hsc\n" ++
         "https://modland.com/pub/f.hsc\n";
-    const parsed = try parse(gpa, "https://example.com/list/all.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "https://example.com/list/all.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
-    try std.testing.expectEqualStrings("https://example.com/list/track1.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("https://modland.com/pub/f.hsc", parsed.entries[1]);
+    try std.testing.expectEqualStrings("https://example.com/list/track1.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("https://modland.com/pub/f.hsc", parsed.entries[1].path);
 }
 
 test "relative entries on a remote playlist are percent-encoded" {
     const gpa = std.testing.allocator;
     const text = "my song.dro\nsub/x%20y.imf\n";
-    const parsed = try parse(gpa, "https://example.com/l.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "https://example.com/l.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
-    try std.testing.expectEqualStrings("https://example.com/my%20song.dro", parsed.entries[0]);
-    try std.testing.expectEqualStrings("https://example.com/sub/x%20y.imf", parsed.entries[1]);
+    try std.testing.expectEqualStrings("https://example.com/my%20song.dro", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("https://example.com/sub/x%20y.imf", parsed.entries[1].path);
 }
 
 test "parse rejects entries with control bytes and scrubs display text" {
@@ -681,33 +652,33 @@ test "parse rejects entries with control bytes and scrubs display text" {
         "#EXTINF:-1,title\x1b[31mred\n" ++
         "good.hsc\n" ++
         "https://evil.com/\x1b]0;pwned\x07x.hsc\n";
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 1), parsed.entries.len);
-    try std.testing.expectEqualStrings("good.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("title [31mred", parsed.titles[0].?);
-    try std.testing.expectEqualStrings("evil ]0;pwned name", parsed.name.?);
+    try std.testing.expectEqualStrings("good.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("title [31mred", parsed.entries[0].title.?);
+    try std.testing.expectEqualStrings("evil ]0;pwned name", parsed.name);
 }
 
 test "a colon inside a plain filename does not make the entry absolute" {
     const gpa = std.testing.allocator;
     const text = "a:song.hsc\nC:\\tunes\\b.imf\nC:c.imf\n";
-    const parsed = try parse(gpa, "music/list.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "music/list.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 3), parsed.entries.len);
-    try std.testing.expectEqualStrings("music/a:song.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("C:/tunes/b.imf", parsed.entries[1]);
-    try std.testing.expectEqualStrings("music/C:c.imf", parsed.entries[2]);
+    try std.testing.expectEqualStrings("music/a:song.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("C:/tunes/b.imf", parsed.entries[1].path);
+    try std.testing.expectEqualStrings("music/C:c.imf", parsed.entries[2].path);
 }
 
 test "parse drops entries no format claims, including nested playlists" {
     const gpa = std.testing.allocator;
     const text = "readme.txt\ncover.jpg\ninner.m3u\ntune.hsc\nAUDIOT.WL6\n";
-    const parsed = try parse(gpa, "x.m3u", text);
-    defer free(gpa, parsed);
+    var parsed = try parse(gpa, "x.m3u", text);
+    defer parsed.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), parsed.entries.len);
-    try std.testing.expectEqualStrings("tune.hsc", parsed.entries[0]);
-    try std.testing.expectEqualStrings("AUDIOT.WL6", parsed.entries[1]);
+    try std.testing.expectEqualStrings("tune.hsc", parsed.entries[0].path);
+    try std.testing.expectEqualStrings("AUDIOT.WL6", parsed.entries[1].path);
 }
 
 test "playlist path detection is case-insensitive" {

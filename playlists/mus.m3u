@@ -1,0 +1,116 @@
+#EXTM3U
+#PLAYLIST:AdLib MUS
+# Kung Fu Louie's game music and the adlibm.zip song library from the 9000
+# Sounds CD, both on DiscMaster. Every song loads the SND timbre bank of the
+# same name from its folder.
+
+#EXTINF:-1,Kung Fu Louie - Kungfu
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/kungfu.mus
+#EXTINF:-1,Kung Fu Louie - Japan
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/japan.mus
+#EXTINF:-1,Kung Fu Louie - Level1
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/level1.mus
+#EXTINF:-1,Kung Fu Louie - Level2
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/level2.mus
+#EXTINF:-1,Kung Fu Louie - Level3
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/level3.mus
+#EXTINF:-1,Kung Fu Louie - Level4
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/level4.mus
+#EXTINF:-1,Kung Fu Louie - Level5
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/level5.mus
+#EXTINF:-1,Kung Fu Louie - Killposs
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/killposs.mus
+#EXTINF:-1,Kung Fu Louie - Winning
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/winning.mus
+#EXTINF:-1,Kung Fu Louie - Losing
+https://discmaster.textfiles.com/file/1911/audio-11000.iso/msdos/games/kflouie/losing.mus
+#EXTINF:-1,AdLib MUS library - Agnes
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/AGNES.MUS
+#EXTINF:-1,AdLib MUS library - Anglhi
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/ANGLHI.MUS
+#EXTINF:-1,AdLib MUS library - Avemaria
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/AVEMARIA.MUS
+#EXTINF:-1,AdLib MUS library - Bach1dr
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/BACH1DR.MUS
+#EXTINF:-1,AdLib MUS library - Beerbarr
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/BEERBARR.MUS
+#EXTINF:-1,AdLib MUS library - Brahms1
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/BRAHMS1.MUS
+#EXTINF:-1,AdLib MUS library - Clarinet
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/CLARINET.MUS
+#EXTINF:-1,AdLib MUS library - Crystal
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/CRYSTAL.MUS
+#EXTINF:-1,AdLib MUS library - Emiliapo
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/EMILIAPO.MUS
+#EXTINF:-1,AdLib MUS library - Eterflam
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/ETERFLAM.MUS
+#EXTINF:-1,AdLib MUS library - Frosty
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/FROSTY.MUS
+#EXTINF:-1,AdLib MUS library - Gigue
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/GIGUE.MUS
+#EXTINF:-1,AdLib MUS library - Granma
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/GRANMA.MUS
+#EXTINF:-1,AdLib MUS library - Holdhand
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/HOLDHAND.MUS
+#EXTINF:-1,AdLib MUS library - Holly
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/HOLLY.MUS
+#EXTINF:-1,AdLib MUS library - Hopscotc
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/HOPSCOTC.MUS
+#EXTINF:-1,AdLib MUS library - Jingle
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/JINGLE.MUS
+#EXTINF:-1,AdLib MUS library - Jollypet
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/JOLLYPET.MUS
+#EXTINF:-1,AdLib MUS library - Letsno
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/LETSNO.MUS
+#EXTINF:-1,AdLib MUS library - Liechten
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/LIECHTEN.MUS
+#EXTINF:-1,AdLib MUS library - Masokism
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/MASOKISM.MUS
+#EXTINF:-1,AdLib MUS library - Memory
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/MEMORY.MUS
+#EXTINF:-1,AdLib MUS library - Messag
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/MESSAG.MUS
+#EXTINF:-1,AdLib MUS library - Mozart1
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/MOZART1.MUS
+#EXTINF:-1,AdLib MUS library - Mull
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/MULL.MUS
+#EXTINF:-1,AdLib MUS library - Old&Gray
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/OLD%26GRAY.MUS
+#EXTINF:-1,AdLib MUS library - Peddler
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/PEDDLER.MUS
+#EXTINF:-1,AdLib MUS library - Pennsylv
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/PENNSYLV.MUS
+#EXTINF:-1,AdLib MUS library - Pidgeons
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/PIDGEONS.MUS
+#EXTINF:-1,AdLib MUS library - Polution
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/POLUTION.MUS
+#EXTINF:-1,AdLib MUS library - Railroad
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/RAILROAD.MUS
+#EXTINF:-1,AdLib MUS library - Redraven
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/REDRAVEN.MUS
+#EXTINF:-1,AdLib MUS library - Rollrock
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/ROLLROCK.MUS
+#EXTINF:-1,AdLib MUS library - Romantic
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/ROMANTIC.MUS
+#EXTINF:-1,AdLib MUS library - Rush
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/RUSH.MUS
+#EXTINF:-1,AdLib MUS library - Saints
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/SAINTS.MUS
+#EXTINF:-1,AdLib MUS library - Sdgrou
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/SDGROU.MUS
+#EXTINF:-1,AdLib MUS library - Softblue
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/SOFTBLUE.MUS
+#EXTINF:-1,AdLib MUS library - Swabbing
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/SWABBING.MUS
+#EXTINF:-1,AdLib MUS library - Tictockp
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/TICTOCKP.MUS
+#EXTINF:-1,AdLib MUS library - Together
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/TOGETHER.MUS
+#EXTINF:-1,AdLib MUS library - Uphtop
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/UPHTOP.MUS
+#EXTINF:-1,AdLib MUS library - White
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/WHITE.MUS
+#EXTINF:-1,AdLib MUS library - Winter
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/WINTER.MUS
+#EXTINF:-1,AdLib MUS library - Xmpolk
+https://discmaster.textfiles.com/file/2957/9000%20Sounds%20(Chicago%20Computer%20Broker)(CDRM1105170).ISO/rol_a_e/adlibm.zip/XMPOLK.MUS

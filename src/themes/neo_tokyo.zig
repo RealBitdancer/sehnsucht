@@ -3,19 +3,14 @@
 // SPDX-License-Identifier: MIT
 //
 
-const vaxis = @import("vaxis");
-
 const Colors = @import("../theme.zig").Colors;
 const Theme = @import("../theme.zig").Theme;
 const Typography = @import("../theme.zig").Typography;
 const VuStop = @import("../theme.zig").VuStop;
+const rgb = @import("../theme.zig").rgb;
 
 pub const display_name = "Neo Tokyo";
 pub const description = "Kaneda red, highway cyan, and sodium light over night blue.";
-
-fn rgb(r: u8, g: u8, b: u8) vaxis.Color {
-    return .{ .rgb = .{ r, g, b } };
-}
 
 const canvas = rgb(0x07, 0x0A, 0x16);
 const base = rgb(0xE2, 0xE7, 0xF3);

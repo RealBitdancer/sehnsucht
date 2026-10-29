@@ -8,19 +8,25 @@ Formats share the registry and template principles described in
 The playback interface supports OPL2, two OPL3 instances, and optional mixed PCM. Other
 chip families still need a playback interface change.
 
-OPL3 NEW (register `0x105` bit 0) gates new writes. While it is clear, bank 1
-writes other than `0x105` land in bank 0, waveforms stay in 0-3, and a C0
-write turns on both speakers. Clearing NEW leaves stored state alone, so both
-banks keep playing and four-operator pairing follows register `0x104`. The
-stored C0 speaker bits determine whether a voice reaches either output. Dual-OPL2
-captures need NEW enabled (`chip.enableNew`) and CHA/CHB added to C0 writes
-(`chip.withStereoC0`) to play both banks. Native OPL3 captures must preserve
-their recorded NEW and speaker bits, including intentionally silent settings.
+The OPL3 NEW bit (bit 0 of `0x105`) controls how the chip handles writes.
+With NEW clear, writes to bank 1 go to bank 0 except for `0x105`. Waveform
+writes select waveforms 0 through 3. A C0 write enables both speakers.
+
+Writing to `0x105` reapplies the last operator or channel write in the new
+mode. For example, clearing NEW just after a C0 write enables both speakers
+on that channel. Both banks keep playing. Clearing NEW leaves the pairing
+set by `0x104` intact.
+
+For dual-OPL2 captures, call `chip.enableNew` to access both banks. Use
+`chip.withStereoC0` to set both speaker bits (`0x30`) on C0 writes. This
+includes the aliases `0xC9` for `0xC7` and `0xCA` for `0xC8`. For native OPL3
+captures, preserve the recorded NEW and speaker bits. A channel may be
+silent by design.
 
 For a second OPL3 instance, OR `0x200` into the register address passed to
 `Chip.writeReg`. Register bit 8 still selects the bank within that chip.
-The audio engine routes each write to its own instance. `DumpView.chip` set
-to `dual_opl3` exposes 36 physical voices, with the second chip starting at
+The audio engine routes each write to its own instance. Set `TrackInfo.chip`
+and `DumpView.chip` to `dual_opl3` for 36 voices. The second chip starts at
 voice index 18. The single-device `chip.fromOpal` adapter accepts only the
 first chip's address range. It remains useful for isolated decoder tests.
 For registers handled by a source's PCM synthesizer, `Chip.traceReg` records
@@ -29,15 +35,19 @@ the write without sending it to Opal. Test sinks can omit this optional hook.
 ## Files to add or update
 
 Keep each format's parser, playback, and unpacking in its decoder module.
-Shared utilities live outside `src/formats/`:
+The following modules share code across decoders.
 
 | Module | Role |
 |--------|------|
-| `src/binary.zig` | Little-endian reader and text trimming used by KSM, LAA, ROL, SCI0, and XMI |
+| `src/binary.zig` | VLQ, MIDI parameter, finite float and text helpers |
+| `src/formats/hsc.zig` | Shared HSC, HSP and MTK playback and tracker views |
+| `src/formats/s3m.zig` | Shared S3M and DMO pattern decoding, playback and tracker views |
 | `src/fm.zig` | OPL operator and channel register helpers |
 | `src/inflate.zig` | Bounded gzip, zlib, and raw inflate |
+| `src/lzw.zig` | LZW decoder for Ultima VI and versions 2 and 6 of A2M and A2T |
 | `src/midi_opl.zig` | MIDI-like voice allocation for SCI0 and XMI |
 | `src/pcm.zig` | Sample voices for mixed digital PCM |
+| `src/protrack.zig` | Protracker-style replay for AMD, SA2, MAD, DFM, MTR, DTM, CFF, FMC, and AdTrack |
 | `src/inspector.zig` | Shared I popup used by every visualizer |
 
 1. Copy `src/formats/template.zig` to `src/formats/<name>.zig`.
@@ -61,13 +71,13 @@ registered row, so the pane id is declared once.
 
 Every module exports one `fmt.Format` through `Format.init`, the same pattern
 as visualizers and themes. These declarations describe a register-stream
-decoder. The module must also implement `load`:
+decoder. The module must also implement `load`.
 
 ```zig
 pub const format_name = "Example";
 pub const extensions = &.{".example"};
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(ExampleSource);
 
 pub const format = fmt.Format.init(@This());
 ```
@@ -76,16 +86,15 @@ pub const format = fmt.Format.init(@This());
 `Format.init` copies `visualizer_name` onto the registered `Format`.
 `MusicSource.init` stores that same name, and `info()` stamps it onto
 `TrackInfo`, so a decoder does not write the pane id a second time. Use
-`matchesPath` when an extension is insufficient. `companions` returns every
-side-file path in one `CompanionPaths` value: `sibling` is the primary
-companion, `sibling_alt` is fetched when that read fails, and `sibling2` is
-a second companion read tolerantly (AudioT's dictionary). `labelForPath`
+`matchesPath` when an extension is insufficient. `labelForPath`
 sets the playlist label when one decoder owns more than one name (`WLF`,
 `ADLIB`, `VGZ`, `LD0`, `RAC`, `HSP`). Use the same spelling in
 `TrackInfo.format_name`.
 
-Export `view_caps` matching the views the decoder actually installs. The
+`ViewCaps.forSource` checks the public methods on the source type. The
 registry checks that those caps satisfy the named visualizer's `requires`.
+`TrackInfo.chip` defaults to `opl2`. Set it to `dual_opl2`, `opl3` or
+`dual_opl3` as needed. Keep `TrackInfo.system` for display text.
 Use `stream` for register dumps, `tracker` for pattern grids, and `sequence`
 for MIDI-like or voice-program sources.
 
@@ -109,37 +118,39 @@ Return values have distinct meanings:
 * Return `error.OutOfMemory` unchanged when allocation fails.
 * Return a source when loading succeeds.
 
-`data`, `ctx.name`, `ctx.ext`, companion slices, and `ctx.resources` are borrowed. Copy anything the
-source needs after `load` returns. The source owns every allocation stored in
-its state and releases them in `deinit`.
+The loader lends `data`, `ctx.name`, `ctx.ext` and `ctx.resources` to the
+decoder. Copy anything the source needs after `load` returns. The source
+owns those allocations and releases them in `deinit`.
+
+Read sequential records with `std.Io.Reader.fixed(data)`. Use `takeByte`,
+`takeInt` and `takeStruct` with the file's byte order. Keep offset reads
+for tables with independent pointers. Map a short read at the decoder
+boundary. `binary.musicError` maps reader failures to `InvalidMusicData`
+and passes allocation errors through.
 
 The loader limits each input file to 16 MiB. Check offsets, counts, and
 decompressed sizes before allocating. A small compressed input can request
 a large output.
 
-If a source has no `durationFrames` method, sehnsucht loads the decoder a second
-time and steps that independent source to measure duration. Loading must not
-depend on global mutable state or retain pointers to temporary input. Each call
-must produce an independent source.
+When `durationFrames` is absent or returns zero, the player loads a
+second source and steps it to the first song boundary. Each load must
+produce an independent source.
 
-`track_index` selects a member of an archive, counting from 0. Clamp an index
-past the last member to the last member rather than failing, so `--track 99`
-plays the final track instead of refusing the file. `tick_rate_hz` is a
-requested rate override. Companion files, when requested by `companions`,
-are available through `ctx.sibling` and `ctx.sibling2`.
-`ctx.sibling_is_alt` is set when the bytes in `ctx.sibling` came from
-`CompanionPaths.sibling_alt` because the primary companion could not be read.
-The second companion is read tolerantly, so a decoder that requires it must
-check for null and fail itself.
+`track_index` selects an archive member, counting from zero. Clamp it to
+the last member. `tick_rate_hz` supplies a requested rate override.
+Request banks, dictionaries and other files through
+[Named resources and PCM](#named-resources-and-pcm).
 
 If the loaded source still holds every archive member, implement
 `selectArchiveTrack` so `,` / `.` retarget that source. The player stops the
-device, passes a fresh chip, and never re-fetches. Clamp `index` the same way
-as `track_index`. Rebuild any synthesized title, refresh duration for the new
-member, and initialize playback on the given chip. Refresh borrowed metadata
+device, passes a fresh chip, and re-fetches only when the selection fails.
+Clamp `index` the same way as `track_index`. Rebuild any synthesized title,
+refresh duration for the new member, and initialize playback on the given chip. Refresh borrowed metadata
 and views after selection. Formats that keep only the selected
 member (AudioT's one IMF stream) omit the method. Those keys then replay
-through the loader.
+through the loader. A selection that fails with an error other than
+`OutOfMemory` must leave the source unchanged. The player then reloads that
+member through the loader, which reports the error like any failed load.
 
 `TrackInfo.title` is metadata, not a display fallback. Leave it `null` when the
 file carries no title and the format synthesizes none, so the shell can fall
@@ -170,8 +181,12 @@ Create the erased interface with:
 return fmt.MusicSource.init(src, visualizer_name);
 ```
 
-`MusicSource.init` generates the `*anyopaque` adapter and vtable. Do not write
-casts or an adapter vtable in the decoder.
+`MusicSource.init` builds the adapter and vtable. It collects static views
+in `views()` and live state in `snapshot()`. The callback takes one
+snapshot per output buffer. A missing bank has the value `null`.
+
+For the nine formats that share a replay engine, see
+[Protracker-style replay](#protracker-style-replay).
 
 Follow the style the existing decoders share: option structs instead of long
 parameter rows, enums for file codes, and layout structs for fixed records.
@@ -212,7 +227,8 @@ may write only playback scalars and voice working state.
 song boundary. On the next call, a looping source continues from its repeat
 position with the state that the format retains. A loop need not return to
 the start of the file. Frames returned with `done` still belong to the final
-audible interval.
+audible interval. Rendering and seeking count the boundary after those
+frames. A zero-frame boundary takes effect immediately.
 
 Seeking needs no decoder support. The player rebuilds the source from the same
 bytes at the current tick rate, then runs `step` and `renderPcm` up to the
@@ -248,19 +264,37 @@ in `info()`. `MusicSource.info` stamps the pane id.
 | `sequence` | `sequence` | `instruments` | `sequenceView` |
 | `stream` | none | `dump`, `instruments` | `dumpView` when the file has dump metadata |
 
-Pattern grids (HSC, RAD, LDS, XSM, A2M/A2T) use `tracker`. MIDI-like and bytecode
-sequencers (CMF, ADL, BAM, JBM, KSM, LAA, Lucasfilm AD, MusicV, ROL, SCI0, XMI)
-use `sequence`.
+Pattern grids such as HSC, MTK and S3M use `tracker`. BMF uses the same
+view with a separate cursor for each channel. MIDI-like and bytecode
+sequencers such as MUS, SOP, HERAD and D00 use `sequence`.
+See the [visualizer mapping](visualizer-architecture.md#current-mapping)
+for the full list.
 Register dumps use `stream`.
+
+Construct a view with `.init(self, .{ ... })`. Supply its data fields.
+The adapter binds public methods and supplies the context pointer.
+In `src/view.zig`, fields before `ctx` form the initializer's options.
+The fields after `ctx` hold the callbacks.
+
+| View | Required method | Optional methods |
+|------|-----------------|------------------|
+| `PatternView` | `cellAt` | `channelInfo`, `effectLexicon`, `patternName`, `riffName` |
+| `OrderView` | `orderEntry` | `channelRef` |
+| `InstrumentBank` | `instrumentAt` | `macroStep` |
+| `SequenceView` | `trackAt` | `eventAt`, `eventsInRange`, `eventLexicon`, `programAt`, `bytecodeWindow`, `bytecodePage`, `labelTable`, `branchAt`, `markerAt` |
+
+For timed events, supply `event_count` and `eventAt`. The shared
+`SequenceView.readTicks` finds both ends of the requested interval by
+binary search. A decoder with its own index can supply `eventsInRange`.
 
 `SequenceView.position_unit` defaults to `tick`. Set it to `event_index`
 when `Playhead.tick` identifies a command by index, as in BAM. Timed command
 lists must supply `eventAt` in stable tick order so the visualizer can find
 the current passage without scanning the whole song on each frame.
 
-`assembleTrack` checks `viz.requires.subsetOf(src.views().caps())`. A tracker
-source that forgets `patternView` fails with `error.MissingVisualizerData`.
-A sequence source that forgets `sequenceView` fails the same way.
+The registry checks the required views at compile time. At load time
+`assembleTrack` also checks `viz.requires.subsetOf(src.views().caps())`.
+A mismatch returns `error.MissingVisualizerData`.
 `playhead` publishes the live cursor. Stream dump formats can omit every view
 and still draw, because the PCM analyzer and meters come from `Bridge`.
 
@@ -274,13 +308,64 @@ sizes. Stream pairs an OPL voice rack with its analyzer, then falls back to
 a note strip or the analyzer alone when space is short. The inspector keeps
 the full source details available in each layout.
 
+## Protracker-style replay
+
+Use `protrack.Source(Song, layout)` for formats with the same row and
+tick rules as AMD and SA2. The layout sets instrument counts, text
+limits, columns and the optional effect lexicon. See
+[Mlat](https://github.com/RealBitdancer/sehnsucht/blob/v0.4.0/src/formats/mad.zig)
+for a small example.
+
+The decoder provides a `Song` with the following fields and methods.
+
+* A `tracks` field holding `protrack.Tracks`. The source owns the tracks
+  after `Source.create` succeeds.
+* An optional `pub const config: protrack.Config`. It sets the row count, the
+  F-number table, the volume model (`.standard` or Faust's averaged levels),
+  whether a new note clears `0xB0` first, and whether channels start on
+  instruments 0 to 8 with those instruments' volumes.
+* `cell(pattern, voice, row) ?protrack.Cell`, which decodes one stored cell
+  into a note, an instrument, and a `protrack.Effect`. `null` means the channel
+  has no track in that pattern and reads nothing.
+* `instrument(index) protrack.Instrument`, which must answer for every index a
+  cell can name.
+* An optional `arpeggioTable() ?*const protrack.ArpeggioTable`, found by name,
+  for SA2's instrument arpeggios.
+
+The `.hertz` and `.bpm` clocks follow tempo commands. The `.fixed` clock
+keeps its starting rate. A rate of 0 Hz selects 18.2 Hz. The BPM clock
+requires a positive starting tempo and ignores later changes to zero.
+
+`protrack.Tracks` maps patterns to tracks. `protrack.Order` follows jumps
+within the declared list of up to 256 entries. `Player.init` returns `null`
+if the starting tempo is invalid or no pattern is reachable from position 0.
+A jump outside the list during playback ends the pass and returns to the
+first playable order. A stored note of 127 releases the voice. Arpeggio
+calculations clamp the pitch to notes 1 through 96.
+
+The source supplies the player, metadata, tracker views and live state.
+During loading, it follows the same row commands as playback to measure
+duration. The calculation includes tempo changes, jumps and delays. It
+skips note synthesis and stops after at most one pattern per order slot.
+If the traversal finds no boundary, the loader can still measure by
+stepping an independent source.
+
+For register tests, `fmt.TestChip` records the last byte written to each
+register and counts writes. Use `recorder.chip()` to pass it to a decoder.
+A test that needs the order of writes can supply its own sink.
+
 ## Errors
 
-Common load errors have plain user-facing labels in `src/loaderr.zig`, including
-`MissingVisualizerData` and `UnknownVisualizer`. The TUI skip row uses
-`loadErrorLabel`. A custom error is shown using its Zig error name unless a
-label is added there. Use a specific custom error when callers need to
-distinguish a recognized malformed file from an unrelated format.
+Declare the message for a malformed file in the decoder module. AMUSIC
+uses the following declaration.
+
+```zig
+pub const invalid_file = fmt.invalidFile(error.InvalidAmd, "AMUSIC");
+```
+
+The registry supplies `invalid AMUSIC file` to `loadErrorLabel`. Keep
+specific messages for a missing instrument bank or bad checksum in
+`src/loaderr.zig`.
 
 Do not discard allocation errors from optional metadata. Validate malformed
 optional sections without failing the track, but propagate `error.OutOfMemory`.
@@ -291,21 +376,31 @@ New decoders should export
 `resourceRequests(gpa, path, data) ![]fmt.ResourceRequest` for companion files.
 It runs on the fetch worker after reading the primary file. Decline unrelated
 bytes with an empty owned slice, even when the filename extension matches.
-Each request has a name, ordered candidate paths, and a `required` flag.
-`ResourceRequest.init` owns its name and paths. The worker tries candidates in
-order, propagates cancellation and allocation failures, and limits combined
-resource bytes to 64 MiB. `ctx.resource("name")` returns the selected bytes.
-Copy or decode them before returning from `load`. The old AudioT sibling
-fields remain compatible. New resources do not share their two-slot limit.
+`ResourceRequest.init` owns the name and candidate paths. The worker tries
+them in order and limits combined resource bytes to 64 MiB. Cancellation
+and allocation failures always stop the load.
+
+| `on_failure` | When every candidate fails |
+|--------------|----------------------------|
+| `missing_resource` (default) | Return `MissingResource` |
+| `propagate` | Return the last read error |
+| `ignore` | Leave the optional resource out |
+
+`ctx.resource("name")` returns the selected bytes. `ctx.findResource("name")`
+also gives the zero-based candidate number. AudioT uses that number to
+distinguish raw and compressed data. The player keeps it with the bytes
+for seeking.
 
 A source may provide `renderPcm(self, stereo: []i32) void`. The engine clears
 this interleaved stereo buffer before calling it. Samples use signed 16-bit
 amplitude with 32-bit mixing headroom. Render exactly the requested frames at
 `ctx.sample_rate`, without allocation, I/O, or changing the OPL registers.
 `step` controls note changes and timing. The engine never renders beyond its
-current wait, sums PCM with OPL output, clamps, measures levels, and applies
-the existing volume and mute controls. Pause stops both renderers.
+current wait. It sums PCM and OPL output, measures levels before volume
+and mute, then applies gain and clips the output to 16 bits. Pause stops
+both renderers.
 `src/pcm.zig` supplies mono/stereo sample voices with interpolation and loops.
+S3M uses them for pitched samples and SOP for one-shot samples.
 `src/y8950.zig` supplies the Y8950 Delta-T sample decoder.
 
 An optional `pcmState(self) view.PcmState` publishes two sample-voice slots.
@@ -322,7 +417,8 @@ The duration probe only calls `step`. SCI0 provides its own duration.
 
 `patternCursors` returns a pointer-free `PatternCursorBank`, one optional
 order, pattern, and row per logical channel. The tracker follows each active
-cursor in a per-channel stream. Shared trackers can omit it.
+cursor in a per-channel stream. BMF uses this to repeat a section on one
+channel while the others advance. Shared trackers can omit it.
 `SequenceStateBank.voices` lists simultaneous notes and their actual OPL voice
 or PCM role. The older channel slots still carry channel controls and cursors.
 

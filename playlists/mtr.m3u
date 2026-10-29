@@ -1,0 +1,43 @@
+#EXTM3U
+#PLAYLIST:Master Tracker
+# Remote MTR set from Modland. Modules from Master Tracker, versions 1 and 2,
+# with the tick rate taken from the PIT timer.
+
+#EXTINF:-1,Clyde - Prelude
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Clyde/prelude.mtr
+#EXTINF:-1,Fab - Leave The Brain
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Fab/leave%20the%20brain.mtr
+#EXTINF:-1,Kane Wood - Arkhatec
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/arkhatec.mtr
+#EXTINF:-1,Kane Wood - Chip
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/chip.mtr
+#EXTINF:-1,Kane Wood - Free Way To Space
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/free%20way%20to%20space.mtr
+#EXTINF:-1,Kane Wood - Haida
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/haida.mtr
+#EXTINF:-1,Kane Wood - Joke'n Rock
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/joke%27n%20rock.mtr
+#EXTINF:-1,Kane Wood - Sad
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/sad.mtr
+#EXTINF:-1,Kane Wood - Sergius...Stay With
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/sergius...stay%20with.mtr
+#EXTINF:-1,Kane Wood - Teknonono
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Kane%20Wood/teknonono.mtr
+#EXTINF:-1,Purple Motion - Satellite One
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Purple%20Motion/satellite%20one.mtr
+#EXTINF:-1,Pyro-Fyre - Delta
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Pyro-Fyre/delta.mtr
+#EXTINF:-1,Stargazer - Doxmopolitan-Ii
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Stargazer/doxmopolitan-ii.mtr
+#EXTINF:-1,Zyx - Hypn
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/Zyx/hypn.mtr
+#EXTINF:-1,Aciiiiid
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/_unknown/aciiiiid.mtr
+#EXTINF:-1,Agony Intro
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/_unknown/agony%20intro.mtr
+#EXTINF:-1,Ebu Leheb
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/_unknown/ebu%20leheb.mtr
+#EXTINF:-1,Strange Loader
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/_unknown/strange%20loader.mtr
+#EXTINF:-1,Title
+https://modland.com/pub/modules/Ad%20Lib/Master%20Tracker/_unknown/title.mtr

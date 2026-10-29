@@ -299,7 +299,7 @@ fn tickLast(sv: view.SequenceView, rows: u16) u32 {
 fn scrollLast(sv: view.SequenceView, nav: *const viz.Navigation, bank: view.SequenceStateBank, lay: Layout) u32 {
     const rows = visRows(lay);
     if (sv.kind == .event_stream) return sv.event_count -| rows;
-    if (sv.eventsInRange != null) return tickLast(sv, rows);
+    if (sv.hasTickWindow()) return tickLast(sv, rows);
     const fn_bc = sv.bytecodeWindow orelse return sv.event_count -| rows;
     var dest: [1]view.SequenceEvent = undefined;
     var max_rem: u32 = 0;
@@ -308,18 +308,6 @@ fn scrollLast(sv: view.SequenceView, nav: *const viz.Navigation, bank: view.Sequ
         if (range.total_in_range > max_rem) max_rem = range.total_in_range;
     }
     return max_rem -| 1;
-}
-
-fn eventPosition(sv: view.SequenceView, tick: u32) u32 {
-    if (sv.position_unit == .event_index) return @min(tick, sv.event_count -| 1);
-    const at = sv.eventAt orelse return 0;
-    var lo: u32 = 0;
-    var hi = sv.event_count;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (at(sv.ctx, mid).tick <= tick) lo = mid + 1 else hi = mid;
-    }
-    return lo -| 1;
 }
 
 pub fn handleKey(ctx: *viz.DrawContext, key: u21) viz.KeyResult {
@@ -374,10 +362,10 @@ pub fn handleKey(ctx: *viz.DrawContext, key: u21) viz.KeyResult {
 
 fn followOrigin(sv: view.SequenceView, ph: view.Playhead, rows: u16) u32 {
     if (sv.kind != .event_stream) {
-        if (sv.eventsInRange != null) return tickOrigin(@min(ph.tick -| rows / 2, tickLast(sv, rows)), rows);
+        if (sv.hasTickWindow()) return tickOrigin(@min(ph.tick -| rows / 2, tickLast(sv, rows)), rows);
         if (sv.bytecodeWindow != null) return 0;
     }
-    return @min(eventPosition(sv, ph.tick) -| rows / 2, sv.event_count -| rows);
+    return @min(sv.eventPosition(ph.tick) -| rows / 2, sv.event_count -| rows);
 }
 
 fn tickOrigin(origin: u32, rows: u16) u32 {
@@ -529,30 +517,13 @@ fn rollNow(sv: view.SequenceView, ph: view.Playhead) u32 {
     if (sv.position_unit == .tick) return ph.tick;
     const at = sv.eventAt orelse return 0;
     if (sv.event_count == 0) return 0;
-    return at(sv.ctx, eventPosition(sv, ph.tick)).tick;
+    return at(sv.ctx, sv.eventPosition(ph.tick)).tick;
 }
 
 fn rollEvents(a: std.mem.Allocator, sv: view.SequenceView, from: u32, to: u32) []const view.SequenceEvent {
-    if (sv.eventsInRange) |range| {
-        const dest = a.alloc(view.SequenceEvent, roll_event_cap) catch return &.{};
-        const got = range(sv.ctx, from, to, dest);
-        return dest[0..@min(got.written, dest.len)];
-    }
-    const at = sv.eventAt orelse return &.{};
-    var lo: u32 = 0;
-    var hi = sv.event_count;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (at(sv.ctx, mid).tick < from) lo = mid + 1 else hi = mid;
-    }
-    var list = std.ArrayList(view.SequenceEvent).initCapacity(a, roll_event_cap) catch return &.{};
-    var index = lo;
-    while (index < sv.event_count and list.items.len < roll_event_cap) : (index += 1) {
-        const ev = at(sv.ctx, index);
-        if (ev.tick >= to) break;
-        list.appendAssumeCapacity(ev);
-    }
-    return list.items;
+    const dest = a.alloc(view.SequenceEvent, roll_event_cap) catch return &.{};
+    const got = sv.readTicks(from, to, dest);
+    return dest[0..@min(got.written, dest.len)];
 }
 
 fn buildRoll(a: std.mem.Allocator, sv: view.SequenceView, ph: view.Playhead, width: u16) ?*Roll {
@@ -838,10 +809,10 @@ fn pickProgramCtrl(ctx: *viz.DrawContext, sv: view.SequenceView, cid: u16, vis: 
 fn pickRangeCtrl(sv: view.SequenceView, ph: view.Playhead, control_id: ?u16, vis: u16, cells: *[ctrl_rows]GridCell) CtrlPick {
     var dest: [event_buf_len]view.SequenceEvent = undefined;
     var span = ctrl_span;
-    var range = sv.eventsInRange.?(sv.ctx, ph.tick -| span, ph.tick +| span, dest[0..]);
+    var range = sv.readTicks(ph.tick -| span, ph.tick +| span, dest[0..]);
     while (range.total_in_range > range.written and span > ctrl_min_span) {
         span /= 2;
-        range = sv.eventsInRange.?(sv.ctx, ph.tick -| span, ph.tick +| span, dest[0..]);
+        range = sv.readTicks(ph.tick -| span, ph.tick +| span, dest[0..]);
     }
     var matches: [event_buf_len]u16 = undefined;
     var m: u16 = 0;
@@ -862,7 +833,7 @@ fn pickRangeCtrl(sv: view.SequenceView, ph: view.Playhead, control_id: ?u16, vis
 fn pickIndexedCtrl(sv: view.SequenceView, ph: view.Playhead, control_id: ?u16, vis: u16, cells: *[ctrl_rows]GridCell) CtrlPick {
     const at = sv.eventAt.?;
     if (sv.event_count == 0) return .{};
-    const pos = eventPosition(sv, ph.tick);
+    const pos = sv.eventPosition(ph.tick);
     var back: [ctrl_rows]view.SequenceEvent = undefined;
     var nb: u16 = 0;
     var index = pos +| 1;
@@ -905,7 +876,7 @@ fn currentMarker(sv: view.SequenceView, position: u32) ?u32 {
 fn drawStructure(ctx: *viz.DrawContext, sv: view.SequenceView, ph: view.Playhead, lay: Layout, vis: u16) void {
     const t = ctx.theme;
     const at = sv.markerAt orelse return;
-    const position = if (sv.position_unit == .event_index) eventPosition(sv, ph.tick) else ph.tick;
+    const position = if (sv.position_unit == .event_index) sv.eventPosition(ph.tick) else ph.tick;
     const cur = currentMarker(sv, position);
     const first = if (cur) |c| @min(c -| vis / 2, sv.marker_count -| vis) else 0;
     var row: u16 = 0;
@@ -949,7 +920,7 @@ fn drawCtrlRegion(ctx: *viz.DrawContext, sv: view.SequenceView, ph: view.Playhea
     var cells: [ctrl_rows]GridCell = @splat(.{});
     const picked = if (lay.control_id != null and sv.bytecodeWindow != null)
         pickProgramCtrl(ctx, sv, lay.control_id.?, vis, &cells)
-    else if (sv.eventsInRange != null)
+    else if (sv.hasTickWindow())
         pickRangeCtrl(sv, ph, lay.control_id, vis, &cells)
     else if (sv.eventAt != null)
         pickIndexedCtrl(sv, ph, lay.control_id, vis, &cells)
@@ -1169,11 +1140,11 @@ fn fillGrid(
     if (rows == 0 or lay.chans == 0) return;
     const scroll = ctx.nav.sequence_scroll;
 
-    if (sv.eventsInRange) |fn_range| {
+    if (sv.hasTickWindow()) {
         const origin = tickOrigin(@min(scroll orelse followOrigin(sv, ph, rows), tickLast(sv, rows)), rows);
         first.* = origin;
         var dest: [event_buf_len]view.SequenceEvent = undefined;
-        const range = fn_range(sv.ctx, origin, origin + rows, dest[0..]);
+        const range = sv.readTicks(origin, origin + rows, dest[0..]);
         for (dest[0..@min(range.written, dest.len)]) |ev| {
             if (ev.tick < origin) continue;
             const row = ev.tick - origin;
@@ -1229,7 +1200,7 @@ fn fillGrid(
             const vis_i = visibleIndex(lay, col) orelse continue;
             applyEvent(&cells[r][vis_i], ev);
         }
-        const position = eventPosition(sv, ph.tick);
+        const position = sv.eventPosition(ph.tick);
         if (sv.event_count != 0 and position >= origin and position - origin < rows)
             cursor_row.* = @intCast(position - origin);
     }
@@ -1301,7 +1272,7 @@ fn drawEventList(ctx: *viz.DrawContext, sv: view.SequenceView, ph: view.Playhead
     paint.fillRow(ctx.win, lay.pattern_head_row, ctx.theme.style(.pat_bar));
     paint.printFit(ctx.win, 1, lay.pattern_head_row, if (sv.position_unit == .event_index) "EVENT   OFFSET    VOICE   COMMAND" else "TICK    OFFSET    VOICE   COMMAND", ctx.win.width -| 2, ctx.theme.style(.pat_bar));
     const rows = visRows(lay);
-    const position = eventPosition(sv, ph.tick);
+    const position = sv.eventPosition(ph.tick);
     const first = @min(ctx.nav.sequence_scroll orelse followOrigin(sv, ph, rows), sv.event_count -| rows);
     const current_tick = if (sv.event_count != 0) at(sv.ctx, position).tick else 0;
     var r: u16 = 0;
@@ -1570,12 +1541,12 @@ test "command cursor distinguishes elapsed ticks from BAM event indices" {
         .eventAt = Fixture.event,
         .event_count = 6,
     };
-    try std.testing.expectEqual(@as(u32, 2), eventPosition(sv, 100));
-    try std.testing.expectEqual(@as(u32, 4), eventPosition(sv, 128));
-    try std.testing.expectEqual(@as(u32, 5), eventPosition(sv, 200));
+    try std.testing.expectEqual(@as(u32, 2), sv.eventPosition(100));
+    try std.testing.expectEqual(@as(u32, 4), sv.eventPosition(128));
+    try std.testing.expectEqual(@as(u32, 5), sv.eventPosition(200));
     sv.position_unit = .event_index;
-    try std.testing.expectEqual(@as(u32, 3), eventPosition(sv, 3));
-    try std.testing.expectEqual(@as(u32, 5), eventPosition(sv, 200));
+    try std.testing.expectEqual(@as(u32, 3), sv.eventPosition(3));
+    try std.testing.expectEqual(@as(u32, 5), sv.eventPosition(200));
 }
 
 test "compact sequence keeps live notes and meters above the event grid" {

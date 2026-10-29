@@ -10,9 +10,14 @@ const view = @import("../view.zig");
 const chip_adapter = @import("../chip.zig");
 
 pub const format_name = "MusicV";
+pub const invalid_file = fmt.invalidFile(error.InvalidWm, format_name);
 pub const extensions = &.{ ".wm", ".m" };
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(WmSource);
+
+pub fn labelForPath(path: []const u8) []const u8 {
+    return if (fmt.hasExtension(path, &.{".m"})) "M" else format_name;
+}
 
 const magic = "OPL3 DATA       ";
 const header_bytes: usize = 0x20;
@@ -1009,7 +1014,7 @@ const WmSource = struct {
     pub fn info(self: *WmSource) fmt.TrackInfo {
         return .{
             .format_name = format_name,
-            .opl3 = true,
+            .chip = .opl3,
             .system = "OPL3",
             .loop = self.looping,
         };
@@ -1056,26 +1061,20 @@ const WmSource = struct {
     }
 
     pub fn sequenceView(self: *WmSource) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .event_stream,
             .track_count = voice_count,
             .channel_count = voice_count,
             .tick_rate = self.mean_tick_rate,
             .length_ticks = self.total_ticks,
-            .track = wmTrack,
-            .eventAt = wmEventAt,
-            .eventsInRange = wmEventsInRange,
             .event_count = @intCast(self.events.len),
-        };
+        });
     }
 
     pub fn instrumentBank(self: *WmSource) view.InstrumentBank {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .count = @intCast(self.insts.len),
-            .get = wmInstrument,
-        };
+        });
     }
 
     pub fn deinit(self: *WmSource, gpa: std.mem.Allocator) void {
@@ -1085,44 +1084,26 @@ const WmSource = struct {
         gpa.free(self.file);
         gpa.destroy(self);
     }
-};
 
-fn wmTrack(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self: *WmSource = @ptrCast(@alignCast(ptr));
-    if (index >= voice_count) return .{};
-    return .{
-        .channel = @intCast(index),
-        .kind = .melodic,
-        .in_use = self.parsed.track_off[index] != 0,
-    };
-}
-
-fn wmEventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self: *WmSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.events.len) return .{};
-    return self.events[index];
-}
-
-fn wmEventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self: *WmSource = @ptrCast(@alignCast(ptr));
-    var written: u16 = 0;
-    var total: u32 = 0;
-    for (self.events) |ev| {
-        if (ev.tick < tick0 or ev.tick >= tick1) continue;
-        total += 1;
-        if (written < dest.len) {
-            dest[written] = ev;
-            written += 1;
-        }
+    pub fn trackAt(self: *WmSource, index: u16) view.SequenceTrack {
+        if (index >= voice_count) return .{};
+        return .{
+            .channel = @intCast(index),
+            .kind = .melodic,
+            .in_use = self.parsed.track_off[index] != 0,
+        };
     }
-    return .{ .written = written, .total_in_range = total };
-}
 
-fn wmInstrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self: *WmSource = @ptrCast(@alignCast(ptr));
-    if (index >= self.insts.len) return .{};
-    return .{ .patch = .{ .opl_4op = self.insts[index].oplPatch() } };
-}
+    pub fn eventAt(self: *WmSource, index: u32) view.SequenceEvent {
+        if (index >= self.events.len) return .{};
+        return self.events[index];
+    }
+
+    pub fn instrumentAt(self: *WmSource, index: u16) view.InstrumentInfo {
+        if (index >= self.insts.len) return .{};
+        return .{ .patch = .{ .opl_4op = self.insts[index].oplPatch() } };
+    }
+};
 
 fn measure(
     gpa: std.mem.Allocator,
@@ -1305,7 +1286,7 @@ test "wm loads a one-note file" {
     defer src.deinit(gpa);
     try std.testing.expectEqualStrings("MusicV", src.info().format_name);
     try std.testing.expectEqualStrings("sequence", src.info().visualizer);
-    try std.testing.expect(src.info().opl3);
+    try std.testing.expect(src.info().chip == .opl3);
     try std.testing.expectEqualStrings("OPL3", src.info().system.?);
     try std.testing.expectEqual(@as(u16, 1), src.views().instruments.?.count);
     try std.testing.expect(src.views().sequence.?.event_count >= 1);

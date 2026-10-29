@@ -108,12 +108,11 @@ The engine advances them over the same waits and mixes their stereo output.
 One chip cannot overwrite the other's registers. The rack exposes all 36
 voices, with chip and channel labels and horizontal paging.
 
-A second OPL2-family instance still maps to bank 1 of the first Opal instance.
-
-OPL2-family captures enable NEW (`0x105` = `1`) at load so a second OPL2 on
-bank 1 is a real second chip. Their writes to `C0`..`C8` receive CHA/CHB
-(`0x30`). Native OPL3 captures control NEW and panning through their own
-register writes, including deliberate channel muting.
+For OPL2-family captures, the decoder enables NEW (`0x105` = `1`) so the
+second chip can use bank 1 of the same Opal instance. It sets both speaker
+bits (`0x30`) on writes to `C0` through `C8` and the aliases `C9` and `CA`.
+For native OPL3 captures, the decoder preserves the recorded NEW and
+speaker bits, including settings that mute a channel.
 
 ### OPL register writes
 

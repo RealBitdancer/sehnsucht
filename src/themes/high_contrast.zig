@@ -3,19 +3,14 @@
 // SPDX-License-Identifier: MIT
 //
 
-const vaxis = @import("vaxis");
-
 const Colors = @import("../theme.zig").Colors;
 const Theme = @import("../theme.zig").Theme;
 const Typography = @import("../theme.zig").Typography;
 const VuStop = @import("../theme.zig").VuStop;
+const rgb = @import("../theme.zig").rgb;
 
 pub const display_name = "High Contrast";
 pub const description = "Color-vision-safe theme with bold text and strong contrast.";
-
-fn rgb(r: u8, g: u8, b: u8) vaxis.Color {
-    return .{ .rgb = .{ r, g, b } };
-}
 
 const black = rgb(0x00, 0x00, 0x00);
 const white = rgb(0xFF, 0xFF, 0xFF);

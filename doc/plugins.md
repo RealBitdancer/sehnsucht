@@ -44,8 +44,10 @@ pub const visualizer = viz.Visualizer.init(@This());
 `Visualizer.init` verifies that the module provides `name`, `draw`, `requires`,
 and `optional`. Optional `handleKey` is discovered the same way. The name is a
 stable lowercase identifier containing letters, digits, hyphens, or
-underscores. Registry checks that each format's `view_caps` satisfies the
-named visualizer's `requires`.
+underscores. The registry and the player use `visualizer.find` to look
+up that name. `view.ViewCaps.forSource(Source)` derives the format's
+`view_caps` from the available methods. The registry checks those flags
+against the visualizer's `requires` at compile time.
 
 `DrawContext.win` is already the interior of the visualizer frame. Do not draw
 outside its width or height. The context and all referenced playback data are
@@ -124,8 +126,16 @@ appearance.
 Add the exported `theme` to `registry.themes` in alphabetical order by display name.
 Registered themes appear in that order in the Theme browser. Midnight Azure is
 selected explicitly as the default in `theme.zig`, independent of its position.
-Shipped themes are Cyberpunk, High Contrast, LCD Ink, Midnight Azure (default),
-Neo Tokyo, and Tron Ares.
+Shipped themes are Cyberpunk, Halloween, High Contrast, LCD Ink, Midnight
+Azure (default), Neo Tokyo, Toxic, and Tron Ares.
+
+Halloween uses dark text on pumpkin orange for the cursor and cream text
+on burnt orange for the playing track. Violet distinguishes tracker effects
+from notes and instrument numbers. The meters run from orange to pale gold.
+
+Toxic uses dark text on acid green for the cursor and light text on forest
+green for the playing track. The same distinction separates the cursor
+from the current order in the tracker.
 
 ## Registry checks
 
@@ -138,11 +148,11 @@ Neo Tokyo, and Tron Ares.
 * Unique theme display names in alphabetical order and non-empty descriptions.
 * Ordered VU and peak gradients with complete endpoints.
 
-Run the full checks after adding any plugin. The registry checks above run as
-tests, so include `zig build test`:
+Run all three checks after adding a plugin. The registry checks run as
+part of `zig build test`.
 
 ```text
-zig fmt --check .
+zig fmt --check build.zig build.zig.zon src
 zig build
 zig build test
 ```
@@ -156,13 +166,16 @@ using the existing theme roles.
 The normal pane remains the playback view. Wide fields can be panned, and
 32-bit event indices keep long streams accessible.
 
-Format plugins can request named resources after content detection, render
+A format uses `resourceRequests` for all companion files. The worker
+keeps the first readable candidate for each request. A source can render
 PCM alongside OPL, publish polyphonic voices and independent pattern cursors,
 and accept explicit branch requests. These are optional source methods and
 view fields. Their contracts are in
 [Adding a format](adding-a-format.md#named-resources-and-pcm).
 
-For sequences, `position_unit` defaults to `tick`. An indexed command source
+The view initializers bind typed methods on the source. For timed events,
+`SequenceView.readTicks` uses the ordered `eventAt` list unless the source
+provides `eventsInRange`. `position_unit` defaults to `tick`. A command source
 such as BAM sets it to `event_index` when `Playhead.tick` is an event index.
 A timed command source supplies `eventAt` in stable tick order. This lets the
 shared visualizer follow either source without format-name checks.

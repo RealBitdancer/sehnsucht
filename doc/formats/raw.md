@@ -107,9 +107,10 @@ with the shared fractional carry used by other stream formats.
 
 ## Playback
 
-RAW and RAC use the stream visualizer and OPL2 (dual-chip captures set bank `0x100`).
-Load enables NEW so chip 2 is a real second bank. Writes to `C0`..`C8` get
-CHA/CHB (`0x30`).
+RAW and RAC use the stream visualizer. The decoder enables NEW at load time
+so a second OPL2 can use bank 1 (`0x100`). It sets both speaker bits
+(`0x30`) on writes to `C0` through `C8` and the aliases `C9` and `CA`.
+
 When the stream ends, the decoder resets the cursor, bank, and timer divisor
 to their initial values and reports a song boundary (`done`). Each pass starts
 at the header clock. The dump view also reports that initial divisor, so its

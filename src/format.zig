@@ -19,7 +19,7 @@ pub const TrackInfo = struct {
     system: ?[]const u8 = null,
     format_name: []const u8,
     visualizer: []const u8 = "",
-    opl3: bool = false,
+    chip: view.ChipKind = .opl2,
     loop: bool = false,
     rate_adjustable: bool = false,
     archive_track_count: u32 = 0,
@@ -75,18 +75,10 @@ pub const MusicSource = struct {
         step: *const fn (ptr: *anyopaque, chip: Chip) StepResult,
         branch: ?*const fn (ptr: *anyopaque, label: u16, chip: Chip) bool = null,
         renderPcm: ?*const fn (ptr: *anyopaque, stereo: []i32) void = null,
-        pcmState: ?*const fn (ptr: *anyopaque) view.PcmState = null,
         info: *const fn (ptr: *anyopaque) TrackInfo,
         deinit: *const fn (ptr: *anyopaque, gpa: std.mem.Allocator) void,
-        patternView: ?*const fn (ptr: *anyopaque) view.PatternView = null,
-        orderView: ?*const fn (ptr: *anyopaque) view.OrderView = null,
-        instrumentBank: ?*const fn (ptr: *anyopaque) view.InstrumentBank = null,
-        sequenceView: ?*const fn (ptr: *anyopaque) view.SequenceView = null,
-        dumpView: ?*const fn (ptr: *anyopaque) view.DumpView = null,
-        playhead: ?*const fn (ptr: *anyopaque) view.Playhead = null,
-        sequenceState: ?*const fn (ptr: *anyopaque) view.SequenceStateBank = null,
-        channelState: ?*const fn (ptr: *anyopaque) view.ChannelStateBank = null,
-        patternCursors: ?*const fn (ptr: *anyopaque) view.PatternCursorBank = null,
+        views: ?*const fn (ptr: *anyopaque) view.SourceViews = null,
+        snapshot: ?*const fn (ptr: *anyopaque) view.SourceSnapshot = null,
         getTickRate: ?*const fn (ptr: *anyopaque) u32 = null,
         setTickRate: ?*const fn (ptr: *anyopaque, hz: u32) void = null,
         durationFrames: ?*const fn (ptr: *anyopaque) u64 = null,
@@ -112,16 +104,6 @@ pub const MusicSource = struct {
         if (self.vtable.renderPcm) |render| render(self.ptr, stereo);
     }
 
-    pub fn pcmState(self: MusicSource) view.PcmState {
-        const get = self.vtable.pcmState orelse return .{};
-        return get(self.ptr);
-    }
-
-    pub fn patternCursors(self: MusicSource) view.PatternCursorBank {
-        const get = self.vtable.patternCursors orelse return .{};
-        return get(self.ptr);
-    }
-
     pub fn info(self: MusicSource) TrackInfo {
         var track = self.vtable.info(self.ptr);
         track.visualizer = self.visualizer;
@@ -133,28 +115,33 @@ pub const MusicSource = struct {
     }
 
     pub fn views(self: MusicSource) view.SourceViews {
-        return .{
-            .pattern = if (self.vtable.patternView) |f| f(self.ptr) else null,
-            .order = if (self.vtable.orderView) |f| f(self.ptr) else null,
-            .instruments = if (self.vtable.instrumentBank) |f| f(self.ptr) else null,
-            .sequence = if (self.vtable.sequenceView) |f| f(self.ptr) else null,
-            .dump = if (self.vtable.dumpView) |f| f(self.ptr) else null,
-        };
+        const get = self.vtable.views orelse return .{};
+        return get(self.ptr);
+    }
+
+    pub fn snapshot(self: MusicSource) view.SourceSnapshot {
+        const get = self.vtable.snapshot orelse return .{};
+        return get(self.ptr);
+    }
+
+    pub fn pcmState(self: MusicSource) view.PcmState {
+        return self.snapshot().pcm orelse .{};
+    }
+
+    pub fn patternCursors(self: MusicSource) view.PatternCursorBank {
+        return self.snapshot().pattern_cursors orelse .{};
     }
 
     pub fn playhead(self: MusicSource) ?view.Playhead {
-        const f = self.vtable.playhead orelse return null;
-        return f(self.ptr);
+        return self.snapshot().playhead;
     }
 
     pub fn sequenceState(self: MusicSource) ?view.SequenceStateBank {
-        const f = self.vtable.sequenceState orelse return null;
-        return f(self.ptr);
+        return self.snapshot().sequence;
     }
 
     pub fn channelState(self: MusicSource) ?view.ChannelStateBank {
-        const f = self.vtable.channelState orelse return null;
-        return f(self.ptr);
+        return self.snapshot().channels;
     }
 
     pub fn getTickRate(self: MusicSource) ?u32 {
@@ -218,14 +205,6 @@ fn SourceAdapter(comptime T: type) type {
             T.renderPcm(cast(ptr), stereo);
         }
 
-        fn pcmState(ptr: *anyopaque) view.PcmState {
-            return T.pcmState(cast(ptr));
-        }
-
-        fn patternCursors(ptr: *anyopaque) view.PatternCursorBank {
-            return T.patternCursors(cast(ptr));
-        }
-
         fn info(ptr: *anyopaque) TrackInfo {
             return T.info(cast(ptr));
         }
@@ -234,36 +213,28 @@ fn SourceAdapter(comptime T: type) type {
             T.deinit(cast(ptr), gpa);
         }
 
-        fn patternView(ptr: *anyopaque) view.PatternView {
-            return T.patternView(cast(ptr));
+        fn views(ptr: *anyopaque) view.SourceViews {
+            const src = cast(ptr);
+            return .{
+                .pattern = if (caps.pattern) src.patternView() else null,
+                .order = if (caps.order) src.orderView() else null,
+                .instruments = if (caps.instruments) src.instrumentBank() else null,
+                .sequence = if (caps.sequence) src.sequenceView() else null,
+                .dump = if (caps.dump) src.dumpView() else null,
+            };
         }
 
-        fn orderView(ptr: *anyopaque) view.OrderView {
-            return T.orderView(cast(ptr));
-        }
+        const caps = view.ViewCaps.forSource(T);
 
-        fn instrumentBank(ptr: *anyopaque) view.InstrumentBank {
-            return T.instrumentBank(cast(ptr));
-        }
-
-        fn sequenceView(ptr: *anyopaque) view.SequenceView {
-            return T.sequenceView(cast(ptr));
-        }
-
-        fn dumpView(ptr: *anyopaque) view.DumpView {
-            return T.dumpView(cast(ptr));
-        }
-
-        fn playheadFn(ptr: *anyopaque) view.Playhead {
-            return T.playhead(cast(ptr));
-        }
-
-        fn sequenceStateFn(ptr: *anyopaque) view.SequenceStateBank {
-            return T.sequenceState(cast(ptr));
-        }
-
-        fn channelStateFn(ptr: *anyopaque) view.ChannelStateBank {
-            return T.channelState(cast(ptr));
+        fn snapshot(ptr: *anyopaque) view.SourceSnapshot {
+            const src = cast(ptr);
+            return .{
+                .playhead = if (@hasDecl(T, "playhead")) src.playhead() else null,
+                .channels = if (@hasDecl(T, "channelState")) src.channelState() else null,
+                .sequence = if (@hasDecl(T, "sequenceState")) src.sequenceState() else null,
+                .pattern_cursors = if (@hasDecl(T, "patternCursors")) src.patternCursors() else null,
+                .pcm = if (@hasDecl(T, "pcmState")) src.pcmState() else null,
+            };
         }
 
         fn getTickRate(ptr: *anyopaque) u32 {
@@ -291,18 +262,10 @@ fn SourceAdapter(comptime T: type) type {
             .step = step,
             .branch = if (@hasDecl(T, "branch")) branch else null,
             .renderPcm = if (@hasDecl(T, "renderPcm")) renderPcm else null,
-            .pcmState = if (@hasDecl(T, "pcmState")) pcmState else null,
-            .patternCursors = if (@hasDecl(T, "patternCursors")) patternCursors else null,
             .info = info,
             .deinit = deinit,
-            .patternView = if (@hasDecl(T, "patternView")) patternView else null,
-            .orderView = if (@hasDecl(T, "orderView")) orderView else null,
-            .instrumentBank = if (@hasDecl(T, "instrumentBank")) instrumentBank else null,
-            .sequenceView = if (@hasDecl(T, "sequenceView")) sequenceView else null,
-            .dumpView = if (@hasDecl(T, "dumpView")) dumpView else null,
-            .playhead = if (@hasDecl(T, "playhead")) playheadFn else null,
-            .sequenceState = if (@hasDecl(T, "sequenceState")) sequenceStateFn else null,
-            .channelState = if (@hasDecl(T, "channelState")) channelStateFn else null,
+            .views = views,
+            .snapshot = snapshot,
             .getTickRate = if (@hasDecl(T, "getTickRate")) getTickRate else null,
             .setTickRate = if (@hasDecl(T, "setTickRate")) setTickRate else null,
             .durationFrames = if (@hasDecl(T, "durationFrames")) durationFrames else null,
@@ -343,25 +306,21 @@ const noop_chip_vtable = Chip.VTable{ .writeReg = noopWriteReg, .flush = noopFlu
 /// its length: frames depend on the decoder's timing, never on chip state.
 pub const noop_chip = Chip{ .ptr = &noop_chip_ctx, .vtable = &noop_chip_vtable };
 
-/// Companion file bytes gathered by the loader before `load` runs.
-/// `sibling_is_alt` reports that the primary companion was missing and the
-/// bytes in `sibling` came from `CompanionPaths.sibling_alt` instead.
-pub const Companions = struct {
-    sibling: ?[]const u8 = null,
-    sibling2: ?[]const u8 = null,
-    sibling_is_alt: bool = false,
-    resources: []const Resource = &.{},
-};
-
 pub const Resource = struct {
     name: []const u8,
     data: []const u8,
+    candidate: usize = 0,
+
+    pub fn deinit(self: Resource, gpa: std.mem.Allocator) void {
+        gpa.free(self.name);
+        gpa.free(self.data);
+    }
 };
 
 pub const ResourceRequest = struct {
     name: []const u8,
     paths: [][]u8,
-    required: bool = true,
+    on_failure: enum { missing_resource, propagate, ignore } = .missing_resource,
 
     pub fn init(gpa: std.mem.Allocator, path: []const u8, name: []const u8, candidates: []const []const u8) !ResourceRequest {
         var paths: std.ArrayList([]u8) = .empty;
@@ -386,47 +345,43 @@ pub const ResourceRequest = struct {
     }
 };
 
-/// Paths a format wants fetched alongside the main file. One resolver returns
-/// this struct, so a later archive format can fill the slots it needs without
-/// new `Format` function-pointer fields.
-pub const CompanionPaths = struct {
-    sibling: ?[]u8 = null,
-    sibling_alt: ?[]u8 = null,
-    sibling2: ?[]u8 = null,
-
-    pub fn deinit(self: CompanionPaths, gpa: std.mem.Allocator) void {
-        if (self.sibling) |s| gpa.free(s);
-        if (self.sibling_alt) |s| gpa.free(s);
-        if (self.sibling2) |s| gpa.free(s);
-    }
-};
-
 pub const LoadContext = struct {
     sample_rate: u32,
     chip: Chip,
     tick_rate_hz: u32 = 0,
     track_index: u32 = 0,
-    sibling: ?[]const u8 = null,
-    sibling2: ?[]const u8 = null,
-    sibling_is_alt: bool = false,
     ext: []const u8 = "",
     name: []const u8 = "",
     resources: []const Resource = &.{},
 
     pub fn resource(self: LoadContext, name: []const u8) ?[]const u8 {
-        for (self.resources) |res| if (std.mem.eql(u8, res.name, name)) return res.data;
+        const found = self.findResource(name) orelse return null;
+        return found.data;
+    }
+
+    pub fn findResource(self: LoadContext, name: []const u8) ?Resource {
+        for (self.resources) |res| if (std.mem.eql(u8, res.name, name)) return res;
         return null;
     }
 };
 
+pub const FileError = struct {
+    tag: anyerror,
+    message: []const u8,
+};
+
+pub fn invalidFile(tag: anyerror, comptime name: []const u8) FileError {
+    return .{ .tag = tag, .message = "invalid " ++ name ++ " file" };
+}
+
 pub const Format = struct {
+    invalid_file: ?FileError = null,
     name: []const u8,
     extensions: []const []const u8,
     visualizer: []const u8,
     view_caps: view.ViewCaps = .{},
     matches_path: ?*const fn (path: []const u8) bool = null,
     label_for_path: ?*const fn (path: []const u8) []const u8 = null,
-    companions: ?*const fn (gpa: std.mem.Allocator, path: []const u8) anyerror!CompanionPaths = null,
     resource_requests: ?*const fn (gpa: std.mem.Allocator, path: []const u8, data: []const u8) anyerror![]ResourceRequest = null,
     /// Input and context slices are borrowed for the call. Return null to
     /// decline the input, an error after claiming it, or an owned source.
@@ -446,12 +401,12 @@ pub const Format = struct {
         }
         return .{
             .name = T.format_name,
+            .invalid_file = if (@hasDecl(T, "invalid_file")) T.invalid_file else null,
             .extensions = T.extensions,
             .visualizer = T.visualizer_name,
             .view_caps = T.view_caps,
             .matches_path = if (@hasDecl(T, "matchesPath")) T.matchesPath else null,
             .label_for_path = if (@hasDecl(T, "labelForPath")) T.labelForPath else null,
-            .companions = if (@hasDecl(T, "companions")) T.companions else null,
             .resource_requests = if (@hasDecl(T, "resourceRequests")) T.resourceRequests else null,
             .load = T.load,
         };
@@ -602,23 +557,19 @@ pub fn isPlayablePath(path: []const u8) bool {
     return false;
 }
 
-pub fn resolveCompanions(gpa: std.mem.Allocator, path: []const u8) !CompanionPaths {
-    for (formats) |f| {
-        if (!claims(f, path)) continue;
-        const resolve = f.companions orelse return .{};
-        return resolve(gpa, path);
-    }
-    return .{};
-}
-
 pub fn resourceRequests(gpa: std.mem.Allocator, path: []const u8, data: []const u8) ![]ResourceRequest {
     var requests: std.ArrayList(ResourceRequest) = .empty;
     errdefer {
         for (requests.items) |request| request.deinit(gpa);
         requests.deinit(gpa);
     }
+    var claimed = false;
     for (formats) |f| {
-        if (!claims(f, path)) continue;
+        if (!hasExtension(path, f.extensions)) {
+            const matches = f.matches_path orelse continue;
+            if (claimed or !matches(path)) continue;
+        }
+        claimed = true;
         const discover = f.resource_requests orelse continue;
         const found = try discover(gpa, path, data);
         defer gpa.free(found);
@@ -638,6 +589,25 @@ pub fn displayLabelForPath(path: []const u8) ?[]const u8 {
     }
     return null;
 }
+
+pub const TestChip = struct {
+    regs: [1024]u8 = @splat(0),
+    writes: usize = 0,
+
+    fn write(ptr: *anyopaque, reg: u16, value: u8) void {
+        const self: *TestChip = @ptrCast(@alignCast(ptr));
+        self.regs[reg] = value;
+        self.writes += 1;
+    }
+
+    pub fn frequency(self: *const TestChip, channel: u8) u16 {
+        return @as(u16, self.regs[0xb0 + channel] & 0x1f) << 8 | self.regs[0xa0 + channel];
+    }
+
+    pub fn chip(self: *TestChip) Chip {
+        return .{ .ptr = self, .vtable = &.{ .writeReg = write, .flush = noopFlush } };
+    }
+};
 
 pub const DrainResult = struct {
     frames: u64 = 0,
@@ -680,16 +650,6 @@ pub fn testDrain(src: MusicSource, chip: Chip, max_steps: usize) DrainResult {
 }
 
 // --- tests -------------------------------------------------------------------
-
-test "companions belong to the first format that claims a path" {
-    const gpa = std.testing.allocator;
-    const paths = try resolveCompanions(gpa, "AUDIO.RAD");
-    defer paths.deinit(gpa);
-    try std.testing.expect(paths.sibling == null and paths.sibling2 == null);
-    const audiot = try resolveCompanions(gpa, "AUDIOT.WL6");
-    defer audiot.deinit(gpa);
-    try std.testing.expect(audiot.sibling != null);
-}
 
 const PathCase = struct {
     path: []const u8,

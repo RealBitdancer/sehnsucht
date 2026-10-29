@@ -14,7 +14,7 @@ const binary = @import("../binary.zig");
 pub const format_name = "SCI";
 pub const extensions = &.{ ".sci", ".snd" };
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 pub const format = fmt.Format.init(@This());
 
 const max_events_per_step: u32 = 4096;
@@ -165,11 +165,13 @@ const Source = struct {
 
     pub fn sequenceView(self: *Source) view.SequenceView {
         const channels: u16 = if (self.samples.len == 0) 16 else 17;
-        return .{ .ctx = self, .kind = .linear_midi, .track_count = channels, .channel_count = channels, .tick_rate = 60, .length_ticks = self.events[self.events.len - 1].tick, .track = track, .eventsInRange = eventsInRange, .eventAt = eventAt, .event_count = @intCast(self.events.len) };
+        return .init(self, .{ .kind = .linear_midi, .track_count = channels, .channel_count = channels, .tick_rate = 60, .length_ticks = self.events[self.events.len - 1].tick, .event_count = @intCast(self.events.len) });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = @intCast(self.patches.len + @intFromBool(self.samples.len != 0)), .get = instrument };
+        return .init(self, .{
+            .count = @intCast(self.patches.len + @intFromBool(self.samples.len != 0)),
+        });
     }
 
     pub fn deinit(self: *Source, gpa: std.mem.Allocator) void {
@@ -178,58 +180,30 @@ const Source = struct {
         gpa.free(self.samples);
         gpa.destroy(self);
     }
+
+    pub fn trackAt(self: *Source, index: u16) view.SequenceTrack {
+        if (index == 16 and self.samples.len != 0) return .{ .name = "PCM", .channel = 16, .program = @intCast(self.patches.len), .kind = .pcm };
+        if (index >= 16) return .{};
+        return .{ .channel = @intCast(index), .kind = if (index == 15) .control else .melodic, .in_use = self.initial[index].enabled };
+    }
+
+    pub fn eventAt(self: *Source, index: u32) view.SequenceEvent {
+        return if (index < self.events.len) self.events[index] else .{};
+    }
+
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
+        if (index < self.patches.len) return .{ .patch = .{ .opl_2op = self.patches[index] } };
+        if (index == self.patches.len and self.samples.len != 0) return .{ .name = "Digital sample", .patch = .{ .sample = .{ .bytes = @intCast(self.samples.len), .c2spd = self.sample_hz, .default_volume = 64 } } };
+        return .{};
+    }
 };
-
-fn source(ptr: *anyopaque) *Source {
-    return @ptrCast(@alignCast(ptr));
-}
-
-fn track(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self = source(ptr);
-    if (index == 16 and self.samples.len != 0) return .{ .name = "PCM", .channel = 16, .program = @intCast(self.patches.len), .kind = .pcm };
-    if (index >= 16) return .{};
-    return .{ .channel = @intCast(index), .kind = if (index == 15) .control else .melodic, .in_use = self.initial[index].enabled };
-}
-
-fn instrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self = source(ptr);
-    if (index < self.patches.len) return .{ .patch = .{ .opl_2op = self.patches[index] } };
-    if (index == self.patches.len and self.samples.len != 0) return .{ .name = "Digital sample", .patch = .{ .sample = .{ .bytes = @intCast(self.samples.len), .c2spd = self.sample_hz, .default_volume = 64 } } };
-    return .{};
-}
-
-fn eventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self = source(ptr);
-    return if (index < self.events.len) self.events[index] else .{};
-}
-
-fn eventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self = source(ptr);
-    var lo: usize = 0;
-    var hi = self.events.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (self.events[mid].tick < tick0) lo = mid + 1 else hi = mid;
-    }
-    var range = view.EventRange{};
-    while (lo < self.events.len and self.events[lo].tick < tick1) : (lo += 1) {
-        if (range.written < dest.len) {
-            dest[range.written] = self.events[lo];
-            range.written += 1;
-        }
-        range.total_in_range += 1;
-    }
-    return range;
-}
-
-fn parameter(reader: *binary.Reader) !u8 {
-    const value = try reader.byte();
-    if (value >= 128) return error.InvalidMusicData;
-    return value;
-}
 
 pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fmt.MusicSource {
     if (!recognizes(data)) return null;
+    return decode(gpa, data, ctx) catch |err| return binary.musicError(err);
+}
+
+fn decode(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !fmt.MusicSource {
     if (data.len < 35) return error.InvalidMusicData;
     if (data[2] != 0 and data[2] != 2) return error.UnsupportedSciVersion;
     var initial: [16]midi.Channel = @splat(.{});
@@ -242,28 +216,29 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
     }
     const patches = if (ctx.resource("sci.patch")) |bank| try readPatches(gpa, bank) else if (uses_fm or data[2] == 0) return error.MissingResource else try gpa.alloc(view.OplPatch, 0);
     errdefer gpa.free(patches);
-    var reader = binary.Reader{ .data = data, .pos = 35 };
+    var reader: std.Io.Reader = .fixed(data);
+    reader.toss(35);
     var events: std.ArrayList(view.SequenceEvent) = .empty;
     defer events.deinit(gpa);
     var running: u8 = 0;
     var tick: u32 = 0;
     var loop_index: ?usize = null;
     var ended = false;
-    while (reader.pos < data.len) {
-        const offset = reader.pos;
-        var delay = try reader.byte();
+    while (reader.bufferedLen() > 0) {
+        const offset = reader.seek;
+        var delay = try reader.takeByte();
         while (delay == 0xf8) {
             tick = try std.math.add(u32, tick, 240);
-            delay = try reader.byte();
+            delay = try reader.takeByte();
         }
         var status: u8 = 0xfc;
         if (delay != 0xfc) {
             tick = try std.math.add(u32, tick, delay);
-            status = try reader.byte();
-            if (status < 0x80) {
+            if (try reader.peekByte() < 0x80) {
                 if (running == 0) return error.InvalidMusicData;
-                reader.pos -= 1;
                 status = running;
+            } else {
+                status = try reader.takeByte();
             }
         }
         if (status < 0xf0) running = status;
@@ -273,28 +248,28 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
             event.track = view.sequence_unassigned;
             ended = true;
         } else if (status == 0xf0) {
-            while (try reader.byte() != 0xf7) {}
+            while (try reader.takeByte() != 0xf7) {}
             event.kind = .sysex;
             event.track = view.sequence_unassigned;
             event.payload = .{ .sysex_ref = @intCast(@min(events.items.len, 65535)) };
         } else switch (status >> 4) {
             8, 9 => {
-                const note = try parameter(&reader);
-                const velocity = try parameter(&reader);
+                const note = try binary.midiParameter(&reader);
+                const velocity = try binary.midiParameter(&reader);
                 event.kind = if (status >> 4 == 8 or velocity == 0) .note_off else .note_on;
                 event.payload = .{ .note = .{ .note = note, .velocity = velocity } };
             },
             0xa => {
-                _ = try parameter(&reader);
+                _ = try binary.midiParameter(&reader);
                 event.kind = .aftertouch;
-                event.payload = .{ .aftertouch = try parameter(&reader) };
+                event.payload = .{ .aftertouch = try binary.midiParameter(&reader) };
             },
             0xb => {
                 event.kind = .control;
-                event.payload = .{ .control = .{ .cc = try parameter(&reader), .value = try parameter(&reader) } };
+                event.payload = .{ .control = .{ .cc = try binary.midiParameter(&reader), .value = try binary.midiParameter(&reader) } };
             },
             0xc => {
-                const program = try parameter(&reader);
+                const program = try binary.midiParameter(&reader);
                 if (event.channel == 15) {
                     event.track = view.sequence_unassigned;
                     event.kind = .label;
@@ -308,11 +283,11 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
             },
             0xd => {
                 event.kind = .aftertouch;
-                event.payload = .{ .aftertouch = try parameter(&reader) };
+                event.payload = .{ .aftertouch = try binary.midiParameter(&reader) };
             },
             0xe => {
-                const low = try parameter(&reader);
-                const high = try parameter(&reader);
+                const low = try binary.midiParameter(&reader);
+                const high = try binary.midiParameter(&reader);
                 event.kind = .pitch_bend;
                 event.payload = .{ .pitch_bend = low | @as(u16, high) << 7 };
             },
@@ -329,10 +304,10 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
         const sample_offset = std.mem.readInt(u16, data[33..35], .big);
         if (sample_offset != 0) {
             const start = @as(usize, sample_offset) + 3;
-            if (start < reader.pos or start > data.len) return error.InvalidMusicData;
-            reader.pos = start;
+            if (start < reader.seek or start > data.len) return error.InvalidMusicData;
+            reader.seek = start;
         }
-        if (sample_offset == 0 and reader.pos < data.len and data[reader.pos] == 0xfc) reader.pos += 1;
+        if (sample_offset == 0 and try reader.peekByte() == 0xfc) reader.toss(1);
         const header = try reader.take(44);
         sample_hz = fmt.readU16Le(header, 14);
         const length = fmt.readU16Le(header, 32);

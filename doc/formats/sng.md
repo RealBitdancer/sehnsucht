@@ -20,8 +20,9 @@ External reference:
 4. The start and loop offsets land inside the kept record stream.
 5. Walking from the start reaches a delay. A stream of only writes never yields.
 
-Wrong magic declines the file, so Faust (`FMC!`) and Adlib Tracker 1.0 (a
-36000-byte note grid) are not claimed. A recognized `ObsM` header with a
+Wrong magic declines the file. Faust (`FMC!`) and Adlib Tracker 1.0 (a
+36000 byte note grid) are registered after SNGPlay and claim what this
+decoder declines. A recognized `ObsM` header with a
 truncated body, an out-of-range start or loop, or no delay returns
 `error.InvalidSng`.
 

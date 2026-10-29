@@ -14,7 +14,7 @@ const dro_magic = "DBRAWOPL";
 pub const format_name = "DRO";
 pub const extensions = &.{".dro"};
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(DroSource);
 
 const Version = enum {
     v1,
@@ -183,7 +183,7 @@ const DroSource = struct {
         return .{
             .title = self.title,
             .format_name = self.version.formatName(),
-            .opl3 = self.hardware == .opl3,
+            .chip = self.dumpView().chip,
             .system = self.hardware.label(),
             .loop = true,
         };
@@ -530,7 +530,7 @@ test "dro v2 codemap, bank bit, and delay codes" {
     const inf = src.info();
     try std.testing.expectEqualStrings("DRO2", inf.format_name);
     try std.testing.expectEqualStrings("DRO v2 (OPL3)", inf.title.?);
-    try std.testing.expect(inf.opl3);
+    try std.testing.expect(inf.chip == .opl3);
     try std.testing.expectEqual(@as(?u64, 257), src.durationFrames());
 
     try std.testing.expectEqual(@as(u32, 3), src.views().dump.?.write_count);
@@ -621,20 +621,12 @@ test "dro ms to frames frac-carry at 44100" {
 
 test "dro keeps a dual OPL2's timer writes off the pairing registers but not an OPL2 capture's" {
     const gpa = std.testing.allocator;
-    const Capture = struct {
-        regs: [0x200]u8 = @splat(0),
-        fn write(ptr: *anyopaque, reg: u16, value: u8) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (reg < self.regs.len) self.regs[reg] = value;
-        }
-        fn flush(_: *anyopaque) void {}
-    };
     for ([_]u8{ 0, 1 }) |hw_code| {
         const data = try makeTestDroV2(gpa, &.{ 0x80, 0x60, 0x81, 0x01, 0x00, 0x01 }, &.{ 0x04, 0x05 });
         defer gpa.free(data);
         data[20] = hw_code;
-        var capture: Capture = .{};
-        const chip: fmt.Chip = .{ .ptr = &capture, .vtable = &.{ .writeReg = Capture.write, .flush = Capture.flush } };
+        var capture: fmt.TestChip = .{};
+        const chip = capture.chip();
         const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = chip, .ext = ".dro" })).?;
         defer src.deinit(gpa);
         capture.regs = @splat(0);

@@ -18,12 +18,9 @@ are recorded here.
 - **License:** MIT (Copyright (c) 2023 Tim Culverhouse)
 - **Role:** Terminal UI
 
-The pinned libvaxis package declares these transitive dependencies:
-
-- [uucode](https://github.com/jacobsandlund/uucode), MIT (Copyright (c) 2026
-  Jacob Sandlund). Unicode tables for grapheme segmentation and display width
-- [zigimg](https://github.com/zigimg/zigimg), MIT. Image decoding for the
-  terminal graphics protocols
+libvaxis uses the Unicode tables in [uucode](https://github.com/jacobsandlund/uucode)
+to find grapheme boundaries and measure display width. uucode uses the MIT
+license (Copyright (c) 2026 Jacob Sandlund).
 
 ## system_sdk (build time, macOS targets only)
 

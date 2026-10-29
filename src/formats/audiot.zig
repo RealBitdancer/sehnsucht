@@ -41,46 +41,38 @@ fn isCompressedDataName(base: []const u8) bool {
     return matchesStem(base, "AUDIO");
 }
 
-fn siblingName(gpa: std.mem.Allocator, base: []const u8) !?[]u8 {
-    if (isHedName(base)) {
-        return try gpa.print("AUDIOT{s}", .{base["AUDIOHED".len..]});
-    }
-    if (isDataName(base)) {
-        return try gpa.print("AUDIOHED{s}", .{base["AUDIOT".len..]});
-    }
-    if (isCompressedDataName(base)) {
-        return try gpa.print("AUDIOHED{s}", .{base["AUDIO".len..]});
-    }
-    return null;
-}
+const data_resource = "audiot.data";
+const header_resource = "audiot.header";
+const dict_resource = "audiot.dict";
 
-fn siblingPath(gpa: std.mem.Allocator, path: []const u8) anyerror!?[]u8 {
-    const sib = (try siblingName(gpa, fmt.basenameOf(path))) orelse return null;
-    defer gpa.free(sib);
-    return try fmt.joinDir(gpa, fmt.dirnameOf(path), sib);
-}
-
-/// An `AUDIOHED` entry falls back to the compressed data file when the
-/// uncompressed one is missing (Keen 4-6 sets have no `AUDIOT`).
-fn siblingAltPath(gpa: std.mem.Allocator, path: []const u8) anyerror!?[]u8 {
+pub fn resourceRequests(gpa: std.mem.Allocator, path: []const u8, _: []const u8) ![]fmt.ResourceRequest {
     const base = fmt.basenameOf(path);
-    if (!isHedName(base)) return null;
-    const alt = try gpa.print("AUDIO{s}", .{base["AUDIOHED".len..]});
-    defer gpa.free(alt);
-    return try fmt.joinDir(gpa, fmt.dirnameOf(path), alt);
-}
-
-fn sibling2Path(gpa: std.mem.Allocator, path: []const u8) anyerror!?[]u8 {
-    const base = fmt.basenameOf(path);
-    const ext = if (isCompressedDataName(base))
-        base["AUDIO".len..]
-    else if (isHedName(base))
-        base["AUDIOHED".len..]
-    else
-        return null;
-    const dict = try gpa.print("AUDIODCT{s}", .{ext});
-    defer gpa.free(dict);
-    return try fmt.joinDir(gpa, fmt.dirnameOf(path), dict);
+    if (!matchesPath(path)) return gpa.alloc(fmt.ResourceRequest, 0);
+    const header = isHedName(base);
+    const raw = isDataName(base);
+    const suffix = if (header) base["AUDIOHED".len..] else if (raw) base["AUDIOT".len..] else base["AUDIO".len..];
+    const requests = try gpa.alloc(fmt.ResourceRequest, if (raw) 1 else 2);
+    errdefer gpa.free(requests);
+    if (header) {
+        const primary = try gpa.print("AUDIOT{s}", .{suffix});
+        defer gpa.free(primary);
+        const alternate = try gpa.print("AUDIO{s}", .{suffix});
+        defer gpa.free(alternate);
+        requests[0] = try .init(gpa, path, data_resource, &.{ primary, alternate });
+    } else {
+        const name = try gpa.print("AUDIOHED{s}", .{suffix});
+        defer gpa.free(name);
+        requests[0] = try .init(gpa, path, header_resource, &.{name});
+    }
+    errdefer requests[0].deinit(gpa);
+    requests[0].on_failure = .propagate;
+    if (!raw) {
+        const dict = try gpa.print("AUDIODCT{s}", .{suffix});
+        defer gpa.free(dict);
+        requests[1] = try .init(gpa, path, dict_resource, &.{dict});
+        requests[1].on_failure = .ignore;
+    }
+    return requests;
 }
 
 fn rateForAudioT(ext: []const u8, forced: u32) u32 {
@@ -197,15 +189,6 @@ fn huffExpand(gpa: std.mem.Allocator, dict: []const u8, src: []const u8, expande
     return out;
 }
 
-pub fn companions(gpa: std.mem.Allocator, path: []const u8) anyerror!fmt.CompanionPaths {
-    const sibling = try siblingPath(gpa, path);
-    errdefer if (sibling) |s| gpa.free(s);
-    const sibling_alt = try siblingAltPath(gpa, path);
-    errdefer if (sibling_alt) |s| gpa.free(s);
-    const sibling2 = try sibling2Path(gpa, path);
-    return .{ .sibling = sibling, .sibling_alt = sibling_alt, .sibling2 = sibling2 };
-}
-
 pub fn load(
     gpa: std.mem.Allocator,
     data: []const u8,
@@ -216,17 +199,15 @@ pub fn load(
     const from_audio = isCompressedDataName(base);
     if (!from_hed and !isDataName(base) and !from_audio) return null;
 
-    const sibling = ctx.sibling orelse return error.AudioTNeedsSibling;
-    const hed = if (from_hed) data else sibling;
-    const audiot = if (from_hed) sibling else data;
-    const compressed = from_audio or (from_hed and ctx.sibling_is_alt);
+    const companion = ctx.findResource(if (from_hed) data_resource else header_resource) orelse return error.AudioTNeedsSibling;
+    const hed = if (from_hed) data else companion.data;
+    const audiot = if (from_hed) companion.data else data;
+    const compressed = from_audio or (from_hed and companion.candidate == 1);
 
-    const owned_data_name: ?[]u8 = if (!from_hed)
-        null
-    else if (ctx.sibling_is_alt)
-        try gpa.print("AUDIO{s}", .{base["AUDIOHED".len..]})
+    const owned_data_name = if (from_hed)
+        try gpa.print("{s}{s}", .{ if (compressed) "AUDIO" else "AUDIOT", base["AUDIOHED".len..] })
     else
-        (try siblingName(gpa, base)) orelse return error.BadAudioHed;
+        null;
     defer if (owned_data_name) |p| gpa.free(p);
     const data_name: []const u8 = owned_data_name orelse base;
 
@@ -244,7 +225,7 @@ pub fn load(
     var work_budget: usize = 2 * fmt.max_input_bytes;
 
     if (compressed) {
-        const dict = ctx.sibling2 orelse return error.AudioTNeedsDict;
+        const dict = ctx.resource(dict_resource) orelse return error.AudioTNeedsDict;
         // Retained expansions share one archive-wide budget. Attempts share a
         // second, charged by source size even when the chunk is discarded, so
         // a hostile header cannot burn CPU on repeated Huffman walks.
@@ -382,8 +363,7 @@ test "audiot section markers exclude effects and retain short raw and compressed
         const source = (try fmt.load(gpa, if (compressed) "AUDIO.CK4" else "AUDIOT.WL6", audio.items, .{
             .sample_rate = 44100,
             .chip = fmt.noop_chip,
-            .sibling = &hed,
-            .sibling2 = if (compressed) &dict else null,
+            .resources = if (compressed) &.{ .{ .name = header_resource, .data = &hed }, .{ .name = dict_resource, .data = &dict } } else &.{.{ .name = header_resource, .data = &hed }},
         })).?;
         defer source.deinit(gpa);
         @memset(audio.items, 0);
@@ -396,30 +376,32 @@ test "audiot section markers exclude effects and retain short raw and compressed
     }
 }
 
-test "audiot sibling path resolution" {
+test "AudioT requests the matching archive files in priority order" {
     const gpa = std.testing.allocator;
-    const a = (try siblingPath(gpa, "game/AUDIOHED.WL6")).?;
-    defer gpa.free(a);
-    try std.testing.expectEqualStrings("game/AUDIOT.WL6", a);
-    const b = (try siblingPath(gpa, "AUDIOT.CK4")).?;
-    defer gpa.free(b);
-    try std.testing.expectEqualStrings("AUDIOHED.CK4", b);
-    const c = (try siblingPath(gpa, "game/AUDIO.CK4")).?;
-    defer gpa.free(c);
-    try std.testing.expectEqualStrings("game/AUDIOHED.CK4", c);
-    const d = (try sibling2Path(gpa, "game/AUDIO.CK4")).?;
-    defer gpa.free(d);
-    try std.testing.expectEqualStrings("game/AUDIODCT.CK4", d);
-    const e = (try siblingAltPath(gpa, "game/AUDIOHED.CK4")).?;
-    defer gpa.free(e);
-    try std.testing.expectEqualStrings("game/AUDIO.CK4", e);
-    const f = (try sibling2Path(gpa, "game/AUDIOHED.CK4")).?;
-    defer gpa.free(f);
-    try std.testing.expectEqualStrings("game/AUDIODCT.CK4", f);
-    try std.testing.expect((try siblingAltPath(gpa, "game/AUDIOT.WL6")) == null);
-    try std.testing.expect((try siblingAltPath(gpa, "game/AUDIO.CK4")) == null);
-    try std.testing.expect((try sibling2Path(gpa, "game/AUDIOT.WL6")) == null);
-    try std.testing.expect((try siblingPath(gpa, "song.imf")) == null);
+    for ([_][]const u8{ "AUDIOHED", "AUDIOT", "AUDIO" }) |stem| {
+        const path = try gpa.print("game/{s}.CK4", .{stem});
+        defer gpa.free(path);
+        const requests = try fmt.resourceRequests(gpa, path, "");
+        defer {
+            for (requests) |request| request.deinit(gpa);
+            gpa.free(requests);
+        }
+        try std.testing.expectEqual(@as(usize, if (isDataName(stem)) 1 else 2), requests.len);
+        try std.testing.expect(requests[0].on_failure == .propagate);
+        if (isHedName(stem)) {
+            try std.testing.expectEqualStrings(data_resource, requests[0].name);
+            try std.testing.expectEqualStrings("game/AUDIOT.CK4", requests[0].paths[0]);
+            try std.testing.expectEqualStrings("game/AUDIO.CK4", requests[0].paths[1]);
+        } else {
+            try std.testing.expectEqualStrings(header_resource, requests[0].name);
+            try std.testing.expectEqualStrings("game/AUDIOHED.CK4", requests[0].paths[0]);
+        }
+        if (!isDataName(stem)) {
+            try std.testing.expect(requests[1].on_failure == .ignore);
+            try std.testing.expectEqualStrings(dict_resource, requests[1].name);
+            try std.testing.expectEqualStrings("game/AUDIODCT.CK4", requests[1].paths[0]);
+        }
+    }
 }
 
 /// A dictionary whose tree branches on bit k of the value at depth k, so the
@@ -482,8 +464,7 @@ test "audiot compressed archive with dictionary plays" {
     const src = (try fmt.load(gpa, "game/AUDIO.CK4", &made.audio, .{
         .sample_rate = 44100,
         .chip = chip_adapter.fromOpal(&chip),
-        .sibling = &made.hed,
-        .sibling2 = &dict,
+        .resources = &.{ .{ .name = header_resource, .data = &made.hed }, .{ .name = dict_resource, .data = &dict } },
     })) orelse return error.TestUnexpectedResult;
     defer src.deinit(gpa);
 
@@ -497,7 +478,7 @@ test "audiot compressed archive with dictionary plays" {
     try std.testing.expect(frames > 0);
 }
 
-test "audiot hed entry with alt companion decodes the compressed archive" {
+test "audiot header with the second data candidate decodes the compressed archive" {
     const gpa = std.testing.allocator;
     const dict = identityDict();
     const made = makeCompressedAudio();
@@ -506,9 +487,7 @@ test "audiot hed entry with alt companion decodes the compressed archive" {
     const src = (try fmt.load(gpa, "game/AUDIOHED.CK4", &made.hed, .{
         .sample_rate = 44100,
         .chip = chip_adapter.fromOpal(&chip),
-        .sibling = &made.audio,
-        .sibling2 = &dict,
-        .sibling_is_alt = true,
+        .resources = &.{ .{ .name = data_resource, .data = &made.audio, .candidate = 1 }, .{ .name = dict_resource, .data = &dict } },
     })) orelse return error.TestUnexpectedResult;
     defer src.deinit(gpa);
 
@@ -519,8 +498,7 @@ test "audiot hed entry with alt companion decodes the compressed archive" {
     try std.testing.expectError(error.AudioTNeedsDict, fmt.load(gpa, "game/AUDIOHED.CK4", &made.hed, .{
         .sample_rate = 44100,
         .chip = fmt.noop_chip,
-        .sibling = &made.audio,
-        .sibling_is_alt = true,
+        .resources = &.{.{ .name = data_resource, .data = &made.audio, .candidate = 1 }},
     }));
 }
 
@@ -530,7 +508,7 @@ test "audiot compressed archive needs its dictionary" {
     try std.testing.expectError(error.AudioTNeedsDict, fmt.load(gpa, "AUDIO.CK4", &made.audio, .{
         .sample_rate = 44100,
         .chip = fmt.noop_chip,
-        .sibling = &made.hed,
+        .resources = &.{.{ .name = header_resource, .data = &made.hed }},
     }));
 }
 
@@ -541,15 +519,13 @@ test "audiot hostile dictionary skips the chunk instead of crashing" {
     try std.testing.expectError(error.NoMusicInAudioT, fmt.load(gpa, "AUDIO.CK4", &made.audio, .{
         .sample_rate = 44100,
         .chip = fmt.noop_chip,
-        .sibling = &made.hed,
-        .sibling2 = &bad_dict,
+        .resources = &.{ .{ .name = header_resource, .data = &made.hed }, .{ .name = dict_resource, .data = &bad_dict } },
     }));
     const short_dict: [16]u8 = @splat(0);
     try std.testing.expectError(error.NoMusicInAudioT, fmt.load(gpa, "AUDIO.CK4", &made.audio, .{
         .sample_rate = 44100,
         .chip = fmt.noop_chip,
-        .sibling = &made.hed,
-        .sibling2 = &short_dict,
+        .resources = &.{ .{ .name = header_resource, .data = &made.hed }, .{ .name = dict_resource, .data = &short_dict } },
     }));
 }
 
@@ -570,8 +546,7 @@ test "audiot overlapping chunks stay within scan and expansion budgets" {
     const src = (try fmt.load(gpa, "game/AUDIO.CK4", &made.audio, .{
         .sample_rate = 44100,
         .chip = chip_adapter.fromOpal(&chip),
-        .sibling = hed,
-        .sibling2 = &dict,
+        .resources = &.{ .{ .name = header_resource, .data = hed }, .{ .name = dict_resource, .data = &dict } },
     })) orelse return error.TestUnexpectedResult;
     defer src.deinit(gpa);
 
@@ -583,13 +558,13 @@ test "audiot overlapping chunks stay within scan and expansion budgets" {
     const raw = (try fmt.load(gpa, "AUDIOT.WL6", made.audio[4..], .{
         .sample_rate = 44100,
         .chip = fmt.noop_chip,
-        .sibling = hed,
+        .resources = &.{.{ .name = header_resource, .data = hed }},
     })).?;
     defer raw.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 2 * fmt.max_input_bytes / 400), raw.info().archive_track_count);
 }
 
-test "audiot loads from prefetched sibling bytes without io" {
+test "audiot loads from prefetched resources without io" {
     const gpa = std.testing.allocator;
     var hed: [8]u8 = undefined;
     std.mem.writeInt(u32, hed[0..4], 0, .little);
@@ -601,7 +576,7 @@ test "audiot loads from prefetched sibling bytes without io" {
     const src = (try fmt.load(gpa, "game/AUDIOT.WL6", &audiot_bytes, .{
         .sample_rate = 44100,
         .chip = chip_adapter.fromOpal(&chip),
-        .sibling = &hed,
+        .resources = &.{.{ .name = header_resource, .data = &hed }},
     })) orelse return error.TestUnexpectedResult;
     defer src.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 1), src.info().archive_track_count);
@@ -610,7 +585,7 @@ test "audiot loads from prefetched sibling bytes without io" {
     const src2 = (try fmt.load(gpa, "game/AUDIOHED.WL6", &hed, .{
         .sample_rate = 44100,
         .chip = chip_adapter.fromOpal(&chip),
-        .sibling = &audiot_bytes,
+        .resources = &.{.{ .name = data_resource, .data = &audiot_bytes }},
     })) orelse return error.TestUnexpectedResult;
     defer src2.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 1), src2.info().archive_track_count);

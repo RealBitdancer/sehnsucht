@@ -27,8 +27,7 @@ pub fn recentWrites(bridge: *const Bridge, out: *[view.write_log_cap]LoggedWrite
     return out[first..count];
 }
 
-pub fn chipName(dump: ?view.DumpView, opl3: bool) []const u8 {
-    const chip = if (dump) |d| d.chip else return if (opl3) "OPL3" else "OPL2";
+pub fn chipName(chip: view.ChipKind) []const u8 {
     return switch (chip) {
         .opl2, .dual_opl2 => "OPL2",
         .opl3, .dual_opl3 => "OPL3",

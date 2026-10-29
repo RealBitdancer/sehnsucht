@@ -12,7 +12,7 @@ const binary = @import("../binary.zig");
 pub const format_name = "XMI";
 pub const extensions = &.{".xmi"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 pub const format = fmt.Format.init(@This());
 
 const max_events_per_step: u32 = 4096;
@@ -39,41 +39,35 @@ pub fn resourceRequests(gpa: std.mem.Allocator, path: []const u8, data: []const 
     return requests;
 }
 
-fn parameter(reader: *binary.Reader) !u8 {
-    const value = try reader.byte();
-    if (value >= 128) return error.InvalidMusicData;
-    return value;
-}
-
 fn readEvents(gpa: std.mem.Allocator, data: []const u8) ![]view.SequenceEvent {
     var list: std.ArrayList(view.SequenceEvent) = .empty;
     defer list.deinit(gpa);
-    var reader = binary.Reader{ .data = data };
+    var reader: std.Io.Reader = .fixed(data);
     var tick: u32 = 0;
     var depth: u8 = 0;
-    while (reader.pos < data.len) {
-        var status = try reader.byte();
+    while (reader.bufferedLen() > 0) {
+        var status = try reader.takeByte();
         while (status < 128) {
             tick = try std.math.add(u32, tick, status);
-            status = try reader.byte();
+            status = try reader.takeByte();
         }
-        var ev = view.SequenceEvent{ .tick = tick, .instr_index = @intCast(reader.pos - 1), .channel = status & 15, .track = status & 15 };
+        var ev = view.SequenceEvent{ .tick = tick, .instr_index = @intCast(reader.seek - 1), .channel = status & 15, .track = status & 15 };
         switch (status >> 4) {
             8, 9 => {
-                const note = try parameter(&reader);
-                const velocity = try parameter(&reader);
-                const duration: ?u32 = if (status >> 4 == 9) try reader.vlq() else null;
+                const note = try binary.midiParameter(&reader);
+                const velocity = try binary.midiParameter(&reader);
+                const duration: ?u32 = if (status >> 4 == 9) try binary.vlq(&reader) else null;
                 ev.kind = if (status >> 4 == 8 or velocity == 0) .note_off else .duration_note;
                 ev.payload = .{ .note = .{ .note = note, .velocity = velocity, .duration_ticks = duration } };
             },
             0xa => {
-                _ = try parameter(&reader);
+                _ = try binary.midiParameter(&reader);
                 ev.kind = .aftertouch;
-                ev.payload = .{ .aftertouch = try parameter(&reader) };
+                ev.payload = .{ .aftertouch = try binary.midiParameter(&reader) };
             },
             0xb => {
-                const cc = try parameter(&reader);
-                const value = try parameter(&reader);
+                const cc = try binary.midiParameter(&reader);
+                const value = try binary.midiParameter(&reader);
                 if (cc == 116) {
                     depth += 1;
                     if (depth > 4) return error.InvalidXmiLoop;
@@ -86,21 +80,21 @@ fn readEvents(gpa: std.mem.Allocator, data: []const u8) ![]view.SequenceEvent {
             },
             0xc => {
                 ev.kind = .program;
-                ev.payload = .{ .program = try parameter(&reader) };
+                ev.payload = .{ .program = try binary.midiParameter(&reader) };
             },
             0xd => {
                 ev.kind = .aftertouch;
-                ev.payload = .{ .aftertouch = try parameter(&reader) };
+                ev.payload = .{ .aftertouch = try binary.midiParameter(&reader) };
             },
             0xe => {
-                const low = try parameter(&reader);
+                const low = try binary.midiParameter(&reader);
                 ev.kind = .pitch_bend;
-                ev.payload = .{ .pitch_bend = low | @as(u16, try parameter(&reader)) << 7 };
+                ev.payload = .{ .pitch_bend = low | @as(u16, try binary.midiParameter(&reader)) << 7 };
             },
             0xf => {
                 ev.track = view.sequence_unassigned;
-                const kind = if (status == 0xff) try reader.byte() else if (status == 0xf0 or status == 0xf7) @as(u8, 0) else return error.InvalidMusicData;
-                const bytes = try reader.take(try reader.vlq());
+                const kind = if (status == 0xff) try reader.takeByte() else if (status == 0xf0 or status == 0xf7) @as(u8, 0) else return error.InvalidMusicData;
+                const bytes = try reader.take(try binary.vlq(&reader));
                 if (kind == 0x2f) {
                     if (bytes.len != 0 or depth != 0) return error.InvalidMusicData;
                     ev.kind = .end;
@@ -124,12 +118,13 @@ fn readEvents(gpa: std.mem.Allocator, data: []const u8) ![]view.SequenceEvent {
 
 const Chunk = struct { id: []const u8, data: []const u8 };
 
-fn chunk(reader: *binary.Reader) !Chunk {
-    const header = try reader.take(8);
-    const length = std.mem.readInt(u32, header[4..8], .big);
+fn chunk(reader: *std.Io.Reader) !Chunk {
+    const id = try reader.take(4);
+    const length = try reader.takeInt(u32, .big);
+    if (length > reader.bufferedLen()) return error.EndOfStream;
     const data = try reader.take(length);
-    if (length & 1 != 0) _ = try reader.take(1);
-    return .{ .id = header[0..4], .data = data };
+    if (length & 1 != 0) _ = try reader.takeByte();
+    return .{ .id = id, .data = data };
 }
 
 fn findTimbre(timbres: []const Timbre, program: u8, bank: u8) !u16 {
@@ -138,10 +133,10 @@ fn findTimbre(timbres: []const Timbre, program: u8, bank: u8) !u16 {
 }
 
 fn readSequence(gpa: std.mem.Allocator, data: []const u8, timbres: []const Timbre) !Sequence {
-    var reader = binary.Reader{ .data = data };
+    var reader: std.Io.Reader = .fixed(data);
     var event_data: ?[]const u8 = null;
     var branch_data: []const u8 = &.{};
-    while (reader.pos < data.len) {
+    while (reader.bufferedLen() > 0) {
         const item = try chunk(&reader);
         if (std.mem.eql(u8, item.id, "EVNT")) {
             if (event_data != null) return error.InvalidMusicData;
@@ -149,9 +144,9 @@ fn readSequence(gpa: std.mem.Allocator, data: []const u8, timbres: []const Timbr
         } else if (std.mem.eql(u8, item.id, "RBRN")) {
             branch_data = item.data;
         } else if (std.mem.eql(u8, item.id, "TIMB")) {
-            var r = binary.Reader{ .data = item.data };
-            const count = try r.int(u16);
-            for (0..count) |_| _ = try findTimbre(timbres, try r.byte(), try r.byte());
+            var r: std.Io.Reader = .fixed(item.data);
+            const count = try r.takeInt(u16, .little);
+            for (0..count) |_| _ = try findTimbre(timbres, try r.takeByte(), try r.takeByte());
         }
     }
     const events = try readEvents(gpa, event_data orelse return error.InvalidMusicData);
@@ -175,11 +170,11 @@ fn readSequence(gpa: std.mem.Allocator, data: []const u8, timbres: []const Timbr
     var branches: std.ArrayList(Branch) = .empty;
     defer branches.deinit(gpa);
     if (branch_data.len != 0) {
-        var r = binary.Reader{ .data = branch_data };
-        const count = try r.int(u16);
+        var r: std.Io.Reader = .fixed(branch_data);
+        const count = try r.takeInt(u16, .little);
         for (0..count) |_| {
-            const label = try r.int(u16);
-            const offset = try r.int(u32);
+            const label = try r.takeInt(u16, .little);
+            const offset = try r.takeInt(u32, .little);
             var found = false;
             for (events, 0..) |ev, i| {
                 if (ev.instr_index != offset) continue;
@@ -196,8 +191,8 @@ fn readSequence(gpa: std.mem.Allocator, data: []const u8, timbres: []const Timbr
 
 fn readForms(gpa: std.mem.Allocator, data: []const u8, timbres: []const Timbre, sequences: *std.ArrayList(Sequence), depth: u8) !void {
     if (depth > 4) return error.InvalidMusicData;
-    var reader = binary.Reader{ .data = data };
-    while (reader.pos < data.len) {
+    var reader: std.Io.Reader = .fixed(data);
+    while (reader.bufferedLen() > 0) {
         const item = try chunk(&reader);
         if (std.mem.eql(u8, item.id, "FORM") or std.mem.eql(u8, item.id, "CAT ")) {
             if (item.data.len < 4) return error.InvalidMusicData;
@@ -340,7 +335,7 @@ const Source = struct {
     }
 
     pub fn info(self: *Source) fmt.TrackInfo {
-        return .{ .format_name = format_name, .system = if (self.driver.opl3) "AIL / OPL3" else "AIL / OPL2", .opl3 = self.driver.opl3, .archive_track_count = @intCast(self.sequences.len), .archive_track_index = self.selected };
+        return .{ .format_name = format_name, .system = if (self.driver.opl3) "AIL / OPL3" else "AIL / OPL2", .chip = if (self.driver.opl3) .opl3 else .opl2, .archive_track_count = @intCast(self.sequences.len), .archive_track_index = self.selected };
     }
 
     pub fn playhead(self: *Source) view.Playhead {
@@ -353,11 +348,21 @@ const Source = struct {
 
     pub fn sequenceView(self: *Source) view.SequenceView {
         const seq = self.sequences[self.selected];
-        return .{ .ctx = self, .kind = .linear_midi, .track_count = 16, .channel_count = 16, .tick_rate = 120, .length_ticks = seq.events[seq.events.len - 1].tick, .track = track, .eventLexicon = eventLexicon, .eventAt = eventAt, .eventsInRange = eventsInRange, .event_count = @intCast(seq.events.len), .branch_count = @intCast(seq.branches.len), .branchAt = branchAt };
+        return .init(self, .{
+            .kind = .linear_midi,
+            .track_count = 16,
+            .channel_count = 16,
+            .tick_rate = 120,
+            .length_ticks = seq.events[seq.events.len - 1].tick,
+            .event_count = @intCast(seq.events.len),
+            .branch_count = @intCast(seq.branches.len),
+        });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = @intCast(self.patches.len), .get = instrument };
+        return .init(self, .{
+            .count = @intCast(self.patches.len),
+        });
     }
 
     pub fn deinit(self: *Source, gpa: std.mem.Allocator) void {
@@ -370,88 +375,70 @@ const Source = struct {
         gpa.free(self.timbres);
         gpa.destroy(self);
     }
+
+    pub fn trackAt(_: *Source, index: u16) view.SequenceTrack {
+        return .{ .channel = @intCast(index), .kind = if (index == 9) .drum else .melodic };
+    }
+
+    pub fn eventLexicon(_: *Source, ev: view.SequenceEvent) view.EffectDesc {
+        if (ev.payload != .control) return .{};
+        return .{ .text = switch (ev.payload.control.cc) {
+            7 => "Volume",
+            10 => "Pan",
+            11 => "Expression",
+            64 => "Sustain",
+            110 => "Channel lock",
+            111 => "Channel protection",
+            112 => "Voice protection",
+            113 => "Timbre protection",
+            114 => "Timbre bank",
+            115 => "Indirect prefix",
+            116 => "Loop count (0 repeats forever)",
+            117 => "Loop next / break",
+            118 => "Reset beat",
+            119 => "Game callback",
+            120 => "Branch label",
+            else => "",
+        } };
+    }
+
+    pub fn eventAt(self: *Source, index: u32) view.SequenceEvent {
+        const events = self.sequences[self.selected].events;
+        return if (index < events.len) events[index] else .{};
+    }
+
+    pub fn branchAt(self: *Source, index: u16) view.SequenceBranch {
+        const seq = self.sequences[self.selected];
+        if (index >= seq.branches.len) return .{};
+        const b = seq.branches[index];
+        return .{ .label = b.label, .tick = seq.events[b.event].tick };
+    }
+
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
+        if (index >= self.patches.len) return .{};
+        const patch = self.patches[index];
+        return .{ .name = binary.text(&self.timbres[index].name), .patch = if (patch.op_count == 4) .{ .opl_4op = patch } else .{ .opl_2op = patch } };
+    }
 };
-
-fn source(ptr: *anyopaque) *Source {
-    return @ptrCast(@alignCast(ptr));
-}
-fn track(_: *anyopaque, index: u16) view.SequenceTrack {
-    return .{ .channel = @intCast(index), .kind = if (index == 9) .drum else .melodic };
-}
-fn instrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self = source(ptr);
-    if (index >= self.patches.len) return .{};
-    const patch = self.patches[index];
-    return .{ .name = binary.text(&self.timbres[index].name), .patch = if (patch.op_count == 4) .{ .opl_4op = patch } else .{ .opl_2op = patch } };
-}
-fn eventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self = source(ptr);
-    const events = self.sequences[self.selected].events;
-    return if (index < events.len) events[index] else .{};
-}
-fn branchAt(ptr: *anyopaque, index: u16) view.SequenceBranch {
-    const self = source(ptr);
-    const seq = self.sequences[self.selected];
-    if (index >= seq.branches.len) return .{};
-    const b = seq.branches[index];
-    return .{ .label = b.label, .tick = seq.events[b.event].tick };
-}
-fn eventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self = source(ptr);
-    const events = self.sequences[self.selected].events;
-    var lo: usize = 0;
-    var hi = events.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (events[mid].tick < tick0) lo = mid + 1 else hi = mid;
-    }
-    var range = view.EventRange{};
-    while (lo < events.len and events[lo].tick < tick1) : (lo += 1) {
-        if (range.written < dest.len) {
-            dest[range.written] = events[lo];
-            range.written += 1;
-        }
-        range.total_in_range += 1;
-    }
-    return range;
-}
-
-fn eventLexicon(_: *anyopaque, ev: view.SequenceEvent) view.EffectDesc {
-    if (ev.payload != .control) return .{};
-    return .{ .text = switch (ev.payload.control.cc) {
-        7 => "Volume",
-        10 => "Pan",
-        11 => "Expression",
-        64 => "Sustain",
-        110 => "Channel lock",
-        111 => "Channel protection",
-        112 => "Voice protection",
-        113 => "Timbre protection",
-        114 => "Timbre bank",
-        115 => "Indirect prefix",
-        116 => "Loop count (0 repeats forever)",
-        117 => "Loop next / break",
-        118 => "Reset beat",
-        119 => "Game callback",
-        120 => "Branch label",
-        else => "",
-    } };
-}
 
 pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fmt.MusicSource {
     if (!recognizes(data)) return null;
+    return decode(gpa, data, ctx) catch |err| return binary.musicError(err);
+}
+
+fn decode(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !fmt.MusicSource {
     const bank = ctx.resource("xmi.timbres") orelse return error.MissingXmiBank;
     var timbres: std.ArrayList(Timbre) = .empty;
     defer timbres.deinit(gpa);
     var patches: std.ArrayList(view.OplPatch) = .empty;
     defer patches.deinit(gpa);
-    var r = binary.Reader{ .data = bank };
+    var r: std.Io.Reader = .fixed(bank);
     var opl3 = false;
     while (true) {
-        const program = try r.byte();
+        const program = try r.takeByte();
         if (program == 255) break;
-        const bank_id = try r.byte();
-        const offset = try r.int(u32);
+        const bank_id = try r.takeByte();
+        const offset = try r.takeInt(u32, .little);
         if (program >= 128 or bank_id >= 128 or offset > bank.len or bank.len - offset < 14 or timbres.items.len >= 16384) return error.InvalidXmiBank;
         const p = bank[offset..];
         const size = fmt.readU16Le(p, 0);
@@ -532,7 +519,7 @@ test "XMI loads OPL3 timbres and publishes all four operators" {
     const chip = @import("../chip.zig").fromOpal(&opal);
     const src = (try load(std.testing.allocator, test_song, .{ .sample_rate = 48000, .chip = chip, .resources = &.{.{ .name = "xmi.timbres", .data = &bank }} })).?;
     defer src.deinit(std.testing.allocator);
-    try std.testing.expect(src.info().opl3);
+    try std.testing.expect(src.info().chip == .opl3);
     const instruments = src.views().instruments.?;
     const patch = instruments.get(instruments.ctx, 0).patch.opl_4op;
     try std.testing.expectEqual(@as(u8, 1), patch.algorithm);
@@ -601,11 +588,13 @@ test "XMI same-tick run yields without ending the sequence" {
 
 test "XMI rejects incomplete events, unmatched loops and invalid branch offsets" {
     const gpa = std.testing.allocator;
-    try std.testing.expectError(error.InvalidMusicData, readEvents(gpa, &.{ 0x90, 60, 100, 0x81 }));
+    const ctx = fmt.LoadContext{ .sample_rate = 44100, .chip = fmt.noop_chip, .resources = &.{.{ .name = "xmi.timbres", .data = &test_bank }} };
+    try std.testing.expectError(error.EndOfStream, readEvents(gpa, &.{ 0x90, 60, 100, 0x81 }));
     try std.testing.expectError(error.InvalidXmiLoop, readEvents(gpa, &.{ 0xb0, 117, 127, 0xff, 0x2f, 0 }));
+    try std.testing.expectError(error.InvalidMusicData, load(gpa, test_song[0 .. test_song.len - 1], ctx));
     var bad = test_song.*;
     bad[24] = 255;
-    try std.testing.expectError(error.InvalidXmiBranch, load(gpa, &bad, .{ .sample_rate = 44100, .chip = fmt.noop_chip, .resources = &.{.{ .name = "xmi.timbres", .data = &test_bank }} }));
+    try std.testing.expectError(error.InvalidXmiBranch, load(gpa, &bad, ctx));
 }
 
 test "XMI program events name timbre-table indices like voices and the bank" {
@@ -678,16 +667,8 @@ test "XMI playhead names the timbre of the last note that sounded" {
 }
 
 test "XMI note velocity follows the AIL velocity table" {
-    const Levels = struct {
-        regs: [256]u8 = @splat(0),
-        fn write(ptr: *anyopaque, reg: u16, value: u8) void {
-            const self: *@This() = @ptrCast(@alignCast(ptr));
-            if (reg < 256) self.regs[reg] = value;
-        }
-        fn flush(_: *anyopaque) void {}
-    };
-    var levels: Levels = .{};
-    const chip: fmt.Chip = .{ .ptr = &levels, .vtable = &.{ .writeReg = Levels.write, .flush = Levels.flush } };
+    var levels: fmt.TestChip = .{};
+    const chip = levels.chip();
     const gpa = std.testing.allocator;
     const events = try readEvents(gpa, &.{ 0x90, 60, 40, 30, 0x91, 67, 1, 30, 0xff, 0x2f, 0 });
     defer gpa.free(events);

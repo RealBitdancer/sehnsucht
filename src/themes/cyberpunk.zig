@@ -3,19 +3,14 @@
 // SPDX-License-Identifier: MIT
 //
 
-const vaxis = @import("vaxis");
-
 const Colors = @import("../theme.zig").Colors;
 const Theme = @import("../theme.zig").Theme;
 const Typography = @import("../theme.zig").Typography;
 const VuStop = @import("../theme.zig").VuStop;
+const rgb = @import("../theme.zig").rgb;
 
 pub const display_name = "Cyberpunk";
 pub const description = "Acid yellow, neon cyan, and hot pink over Night City black.";
-
-fn rgb(r: u8, g: u8, b: u8) vaxis.Color {
-    return .{ .rgb = .{ r, g, b } };
-}
 
 const canvas = rgb(0x0A, 0x0C, 0x13);
 const base = rgb(0xD9, 0xF2, 0xF4);

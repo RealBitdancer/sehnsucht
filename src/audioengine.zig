@@ -18,6 +18,7 @@ pub const default_rate: u32 = 44100;
 pub const period_frames: u32 = 441;
 const pcm_window_frames: usize = 512;
 const meter_makeup: f32 = 2.0;
+const max_render_stall: u32 = 1024;
 const max_skip_stall: u32 = 1 << 20;
 
 pub const AudioEngine = struct {
@@ -28,8 +29,9 @@ pub const AudioEngine = struct {
     source: ?format.MusicSource = null,
     bridge: *Bridge,
     wait: u64 = 0,
-    park_after_wait: bool = false,
+    boundary: enum { none, final_interval, park } = .none,
     sample_rate: u32 = default_rate,
+    band_coefficients: [pcm_band_count]f32 = bandCoefficients(default_rate),
     level_period: u32 = 441,
     level_countdown: u32 = 0,
     prev_keyed: [view.max_opl_voices]bool = @splat(false),
@@ -54,6 +56,7 @@ pub const AudioEngine = struct {
         self.device = try zaudio.Device.create(null, config);
         const dev_rate = self.device.getSampleRate();
         self.sample_rate = if (dev_rate != 0) dev_rate else requested_rate;
+        self.band_coefficients = bandCoefficients(self.sample_rate);
         self.level_period = @max(1, self.sample_rate / 100);
         bridge.sample_rate = self.sample_rate;
         self.reset();
@@ -68,7 +71,7 @@ pub const AudioEngine = struct {
 
     fn resetTiming(self: *AudioEngine) void {
         self.wait = 0;
-        self.park_after_wait = false;
+        self.boundary = .none;
         self.level_countdown = 0;
         self.prev_keyed = @splat(false);
         self.strike_ttl = @splat(0);
@@ -84,7 +87,7 @@ pub const AudioEngine = struct {
         gpa: std.mem.Allocator,
         path: []const u8,
         raw: []const u8,
-        companions: format.Companions,
+        resources: []const format.Resource,
         tick_rate_hz: u32,
         track_index: u32,
     ) !format.MusicSource {
@@ -94,10 +97,7 @@ pub const AudioEngine = struct {
             .chip = .{ .ptr = self, .vtable = &logging_chip_vtable },
             .tick_rate_hz = tick_rate_hz,
             .track_index = track_index,
-            .sibling = companions.sibling,
-            .sibling2 = companions.sibling2,
-            .sibling_is_alt = companions.sibling_is_alt,
-            .resources = companions.resources,
+            .resources = resources,
         })) orelse error.UnplayableFile;
     }
 
@@ -150,6 +150,33 @@ pub const AudioEngine = struct {
         }
     }
 
+    fn advanceSource(self: *AudioEngine, src: format.MusicSource, chip: format.Chip, stall_cap: u32) void {
+        var stalls: u32 = 0;
+        while (self.wait == 0 and self.boundary == .none) {
+            const result = src.step(chip);
+            self.wait = result.frames;
+            if (result.done) {
+                self.boundary = .final_interval;
+                self.finishBoundary();
+            }
+            if (stalls == stall_cap) break;
+            stalls += 1;
+        }
+    }
+
+    fn consumeFrames(self: *AudioEngine, frames: u64) void {
+        self.wait -= frames;
+        _ = self.bridge.position_frames.fetchAdd(frames, .monotonic);
+        self.finishBoundary();
+    }
+
+    fn finishBoundary(self: *AudioEngine) void {
+        if (self.wait != 0 or self.boundary != .final_interval) return;
+        self.boundary = if (self.bridge.halt_at_songend.load(.acquire)) .park else .none;
+        if (self.boundary == .none) self.bridge.position_frames.store(0, .release);
+        _ = self.bridge.loop_count.fetchAdd(1, .release);
+    }
+
     pub fn render(self: *AudioEngine, buf: []i16) void {
         const frame_count = buf.len / 2;
         const src = self.source orelse {
@@ -170,102 +197,66 @@ pub const AudioEngine = struct {
         const branch_label = self.bridge.branch_request.swap(std.math.maxInt(u32), .acq_rel);
         if (branch_label <= std.math.maxInt(u16) and src.branch(@intCast(branch_label), chip)) {
             self.wait = 0;
-            self.park_after_wait = false;
+            self.boundary = .none;
         }
         var offset: usize = 0;
         var remaining: usize = frame_count;
-        var zero_frame_steps: u32 = 0;
         while (remaining > 0) {
+            self.advanceSource(src, chip, max_render_stall);
             if (self.wait == 0) {
                 if (self.finishPark(buf, offset)) return;
-                const r = src.step(chip);
-                self.wait += r.frames;
-                if (r.done) {
-                    _ = self.bridge.loop_count.fetchAdd(1, .monotonic);
-                    if (self.bridge.halt_at_songend.load(.acquire)) {
-                        self.park_after_wait = true;
-                    } else {
-                        self.bridge.position_frames.store(0, .release);
-                    }
-                }
-                if (r.frames == 0) {
-                    zero_frame_steps += 1;
-                    if (zero_frame_steps > 1024) {
-                        self.wait = @intCast(remaining);
-                    }
-                } else {
-                    zero_frame_steps = 0;
-                }
-                continue;
+                self.wait = remaining;
             }
-            const n: usize = @intCast(@min(self.wait, @as(u64, @min(remaining, pcm_window_frames))));
+            const n: usize = @intCast(@min(self.wait, remaining, pcm_window_frames));
             const slice = buf[offset * 2 .. (offset + n) * 2];
-            self.chip.render(slice);
-            var mixed: [pcm_window_frames * 2]i64 = undefined;
-            for (slice, mixed[0..slice.len]) |sample, *sum| sum.* = sample;
-            if (self.second_chip) |*second| {
-                var samples: [pcm_window_frames * 2]i16 = undefined;
-                second.render(samples[0..slice.len]);
-                for (mixed[0..slice.len], samples[0..slice.len]) |*sum, sample| sum.* += sample;
-            }
-            if (src.vtable.renderPcm != null) {
-                var pcm: [pcm_window_frames * 2]i32 = undefined;
-                src.renderPcm(pcm[0..slice.len]);
-                for (mixed[0..slice.len], pcm[0..slice.len]) |*sum, extra| sum.* += extra;
-            }
-            for (slice, mixed[0..slice.len]) |*sample, sum| sample.* = std.math.lossyCast(i16, sum);
-            self.wait -= n;
+            self.mix(src, slice, gain);
+            self.consumeFrames(n);
             offset += n;
             remaining -= n;
-            _ = self.bridge.position_frames.fetchAdd(n, .monotonic);
-            if (self.level_countdown <= n) {
-                self.publishLevels();
-                self.publishChip();
-                self.publishPcmMeters(slice);
-                self.level_countdown = self.level_period;
-            } else {
-                self.level_countdown -= @intCast(n);
-            }
-            for (slice, mixed[0..slice.len]) |*sample, sum| sample.* = scaleMixed(sum, gain);
             if (self.finishPark(buf, offset)) return;
         }
+    }
+
+    fn mix(self: *AudioEngine, src: format.MusicSource, stereo: []i16, gain: u32) void {
+        const frames = stereo.len / 2;
+        const measure = self.level_countdown <= frames;
+        const has_pcm = src.vtable.renderPcm != null;
+        var second: [pcm_window_frames * 2]i16 = undefined;
+        var pcm: [pcm_window_frames * 2]i32 = undefined;
+        var pre_fader: [pcm_window_frames * 2]i16 = undefined;
+        self.chip.render(stereo);
+        if (self.second_chip) |*chip| chip.render(second[0..stereo.len]);
+        if (has_pcm) src.renderPcm(pcm[0..stereo.len]);
+        for (stereo, 0..) |*sample, i| {
+            var sum: i64 = sample.*;
+            if (self.second_chip != null) sum += second[i];
+            if (has_pcm) sum += pcm[i];
+            if (measure) pre_fader[i] = std.math.lossyCast(i16, sum);
+            sample.* = scaleMixed(sum, gain);
+        }
+        if (measure) {
+            self.publishLevels();
+            self.publishChip();
+            self.publishPcmMeters(pre_fader[0..stereo.len]);
+            self.level_countdown = self.level_period;
+        } else self.level_countdown -= @intCast(frames);
     }
 
     pub fn skip(self: *AudioEngine, frames: u64) void {
         const src = self.source orelse return;
         const chip = format.Chip{ .ptr = self, .vtable = &logging_chip_vtable };
         var left = frames;
-        var zero_frame_steps: u32 = 0;
         var pcm: [pcm_window_frames * 2]i32 = undefined;
         while (left > 0) {
-            if (self.wait == 0) {
-                if (self.park_after_wait) break;
-                const r = src.step(chip);
-                self.wait = r.frames;
-                if (r.done) {
-                    _ = self.bridge.loop_count.fetchAdd(1, .monotonic);
-                    if (self.bridge.halt_at_songend.load(.acquire)) {
-                        self.park_after_wait = true;
-                    } else {
-                        self.bridge.position_frames.store(0, .release);
-                    }
-                }
-                if (r.frames != 0) {
-                    zero_frame_steps = 0;
-                } else {
-                    zero_frame_steps += 1;
-                    if (zero_frame_steps > max_skip_stall) break;
-                }
-                continue;
-            }
+            self.advanceSource(src, chip, max_skip_stall);
+            if (self.wait == 0) break;
             const n: u64 = if (src.vtable.renderPcm != null) pcm: {
-                const len: usize = @intCast(@min(self.wait, @as(u64, @min(left, pcm_window_frames))));
+                const len: usize = @intCast(@min(self.wait, left, pcm_window_frames));
                 src.renderPcm(pcm[0 .. len * 2]);
                 break :pcm len;
             } else @min(self.wait, left);
-            self.wait -= n;
+            self.consumeFrames(n);
             left -= n;
-            _ = self.bridge.position_frames.fetchAdd(n, .monotonic);
         }
         chip.flush();
     }
@@ -278,16 +269,17 @@ pub const AudioEngine = struct {
     }
 
     fn publishSource(self: *AudioEngine, src: format.MusicSource) void {
-        if (src.playhead()) |p| self.bridge.playhead.write(p);
-        self.bridge.channels.write(src.channelState() orelse .{});
-        self.bridge.sequence.write(src.sequenceState() orelse .{});
-        self.bridge.pattern_cursors.write(src.patternCursors());
-        self.bridge.pcm.write(src.pcmState());
+        const snapshot = src.snapshot();
+        self.bridge.playhead.write(snapshot.playhead);
+        self.bridge.channels.write(snapshot.channels);
+        self.bridge.sequence.write(snapshot.sequence);
+        self.bridge.pattern_cursors.write(snapshot.pattern_cursors);
+        self.bridge.pcm.write(snapshot.pcm);
     }
 
     fn finishPark(self: *AudioEngine, buf: []i16, offset: usize) bool {
-        if (!self.park_after_wait or self.wait != 0) return false;
-        self.park_after_wait = false;
+        if (self.boundary != .park) return false;
+        self.boundary = .none;
         self.bridge.paused.store(true, .release);
         @memset(buf[offset * 2 ..], 0);
         return true;
@@ -299,17 +291,20 @@ pub const AudioEngine = struct {
                 published.store(0, .release);
                 continue;
             };
-            const local = ch % opal.channel_count;
-            const chan = outputChannel(synth, local);
+            const chan = &synth.chan[ch % opal.channel_count];
+            const output = if (chan.chan_type == .four_op) &synth.chan[chan.pair_index] else chan;
             var lvl: u8 = 0;
             var keyed = false;
-            for (chan.out_source) |slot| {
+            for (output.out_source) |slot| {
                 if (slot == opal.op_none) continue;
+                const owner = if (output.chan_type == .four_op2 and slot != output.op_slot[0] and slot != output.op_slot[1])
+                    &synth.chan[output.pair_index]
+                else
+                    output;
                 const op = &synth.op[slot];
-                lvl = @max(lvl, egLevelByte(op));
+                if (owner.output_enable & 3 != 0) lvl = @max(lvl, egLevelByte(op));
                 keyed = keyed or op.key != 0;
             }
-            if (chan.output_enable & 3 == 0) lvl = 0;
             if (keyed and !self.prev_keyed[ch]) self.strike_ttl[ch] = 4;
             self.prev_keyed[ch] = keyed;
             if (!keyed) self.strike_ttl[ch] = 0;
@@ -322,11 +317,6 @@ pub const AudioEngine = struct {
     fn voiceChip(self: *const AudioEngine, ch: usize) ?*const opal.Opal {
         if (ch < opal.channel_count) return &self.chip;
         return if (self.second_chip) |*second| second else null;
-    }
-
-    fn outputChannel(synth: *const opal.Opal, ch: usize) *const opal.Channel {
-        const chan = &synth.chan[ch];
-        return if (chan.chan_type == .four_op) &synth.chan[chan.pair_index] else chan;
     }
 
     fn publishChip(self: *AudioEngine) void {
@@ -344,8 +334,6 @@ pub const AudioEngine = struct {
                 const mod = &synth.op[opal.modulatorSlot(local)];
                 keyed = keyed or mod.key != 0;
             }
-            const output = outputChannel(synth, local);
-            const pan: u2 = @truncate(output.output_enable);
             const chan_type: view.OplChanType = switch (chan.chan_type) {
                 .four_op => .four_op_hi,
                 .four_op2 => .four_op_lo,
@@ -357,7 +345,7 @@ pub const AudioEngine = struct {
                 .keyed = keyed,
                 .fnum = @truncate(pitch.f_number),
                 .block = @truncate(pitch.block),
-                .pan = pan,
+                .pan = @truncate(chan.output_enable),
                 .chan_type = @intCast(@backingInt(chan_type)),
             };
         }
@@ -399,12 +387,10 @@ pub const AudioEngine = struct {
         self.bridge.pcm_peak_l.store(meter255(meter_makeup * @as(f32, @floatFromInt(peak_li)) / 32768.0), .release);
         self.bridge.pcm_peak_r.store(meter255(meter_makeup * @as(f32, @floatFromInt(peak_ri)) / 32768.0), .release);
 
-        const sr: f32 = @floatFromInt(self.sample_rate);
         var max_pow: f32 = 1e-12;
         var powers: [pcm_band_count]f32 = undefined;
-        for (&powers, 0..) |*power, b| {
-            const freq = pcmBandFreq(self.sample_rate, b);
-            power.* = goertzelPower(mono[0..use_frames], freq / sr);
+        for (&powers, self.band_coefficients) |*power, coeff| {
+            power.* = goertzelPower(mono[0..use_frames], coeff);
             max_pow = @max(max_pow, power.*);
         }
         const inv_max = 1.0 / @sqrt(max_pow);
@@ -444,9 +430,17 @@ fn meter255(v: f32) u8 {
     return @intFromFloat(std.math.clamp(v, 0.0, 1.0) * 255.0);
 }
 
-fn goertzelPower(samples: []const f32, freq_norm: f32) f32 {
-    const w = 2.0 * std.math.pi * std.math.clamp(freq_norm, 0.0001, 0.499);
-    const coeff = 2.0 * @cos(w);
+fn bandCoefficients(sample_rate: u32) [pcm_band_count]f32 {
+    const rate: f32 = @floatFromInt(sample_rate);
+    var coefficients: [pcm_band_count]f32 = undefined;
+    for (&coefficients, 0..) |*coeff, band| {
+        const freq = pcmBandFreq(sample_rate, band) / rate;
+        coeff.* = 2.0 * @cos(2.0 * std.math.pi * std.math.clamp(freq, 0.0001, 0.499));
+    }
+    return coefficients;
+}
+
+fn goertzelPower(samples: []const f32, coeff: f32) f32 {
     var s0: f32 = 0;
     var s1: f32 = 0;
     var s2: f32 = 0;
@@ -581,52 +575,61 @@ test "pcm meters read the chip output, not the faded output" {
     try std.testing.expectEqual(@as(u8, 127), br.pcm_peak.load(.acquire));
 }
 
-test "four operator meters follow carriers and output routing in every algorithm" {
-    const carriers = [_][4]bool{
-        .{ false, false, false, true },
-        .{ false, true, false, true },
-        .{ true, false, false, true },
-        .{ true, false, true, true },
+test "four operator meters follow carriers and each channel's speakers" {
+    const routes = [_]struct { c0: u8, c3: u8, cc: ?u8 = null, carriers: [4]bool }{
+        .{ .c0 = 0, .c3 = 0, .carriers = .{ false, false, false, true } },
+        .{ .c0 = 0, .c3 = 1, .carriers = .{ false, true, false, true } },
+        .{ .c0 = 1, .c3 = 0, .carriers = .{ true, false, false, true } },
+        .{ .c0 = 1, .c3 = 1, .carriers = .{ true, false, true, true } },
+        .{ .c0 = 0, .c3 = 1, .cc = 0, .carriers = .{ false, false, true, true } },
     };
     const slots = [_]usize{ opal.modulatorSlot(0), opal.carrierSlot(0), opal.modulatorSlot(3), opal.carrierSlot(3) };
-    for (carriers, 0..) |audible, algorithm| {
-        var br = Bridge{};
-        var engine = AudioEngine{ .bridge = &br, .device = undefined, .chip = opal.Opal.init(44100) };
-        engine.chip.writeReg(0x105, 1);
-        engine.chip.writeReg(0x104, 1);
-        engine.chip.writeReg(0xc0, @intCast(algorithm >> 1));
-        engine.chip.writeReg(0xc3, 0x10 | @as(u8, @intCast(algorithm & 1)));
-        engine.chip.writeReg(0xb0, 0x20);
-        for (slots, audible) |slot, expected| {
-            for (&engine.chip.op) |*op| op.eg_out = 511;
-            engine.chip.op[slot].eg_out = 0;
-            engine.publishLevels();
-            try std.testing.expectEqual(expected, br.levels[0].load(.acquire) > 0);
-            try std.testing.expectEqual(br.levels[0].load(.acquire), br.levels[3].load(.acquire));
+    var br = Bridge{};
+    var engine = AudioEngine{ .bridge = &br, .device = undefined, .chip = opal.Opal.init(44100) };
+    engine.chip.writeReg(0x105, 1);
+    engine.chip.writeReg(0x104, 1);
+    engine.chip.writeReg(0xb0, 0x20);
+    for (routes) |route| {
+        for ([_][2]u8{ .{ 0x20, 0x10 }, .{ 0, 0x10 }, .{ 0x20, 0 }, .{ 0, 0 } }) |speakers| {
+            engine.chip.writeReg(0xc0, speakers[0] | route.c0);
+            engine.chip.writeReg(0xc3, speakers[1] | route.c3);
+            if (route.cc) |cc| engine.chip.writeReg(0xcc, cc);
+            engine.publishChip();
+            const voices = br.chip.read().voices;
+            try std.testing.expectEqual(speakers[0] >> 4, voices[0].pan);
+            try std.testing.expectEqual(speakers[1] >> 4, voices[3].pan);
+            for (slots, route.carriers, 0..) |slot, carrier, i| {
+                for (&engine.chip.op) |*op| op.eg_out = 511;
+                engine.chip.op[slot].eg_out = 0;
+                engine.publishLevels();
+                const audible = carrier and speakers[i / 2] != 0;
+                try std.testing.expectEqual(audible, br.levels[0].load(.acquire) > 0);
+                try std.testing.expectEqual(br.levels[0].load(.acquire), br.levels[3].load(.acquire));
+            }
         }
-        engine.publishChip();
-        try std.testing.expectEqual(@as(u2, 1), br.chip.read().voices[0].pan);
-        try std.testing.expectEqual(@as(u2, 1), br.chip.read().voices[3].pan);
-        engine.chip.writeReg(0xc3, @intCast(algorithm & 1));
-        engine.publishLevels();
-        try std.testing.expectEqual(@as(u8, 0), br.levels[0].load(.acquire));
-        try std.testing.expectEqual(@as(u8, 0), br.levels[3].load(.acquire));
-        // Clearing NEW keeps the pair and its silent speakers.
-        engine.chip.writeReg(0x105, 0);
-        for (&engine.chip.op) |*op| op.eg_out = 511;
-        engine.chip.op[opal.carrierSlot(3)].eg_out = 0;
-        engine.publishLevels();
-        try std.testing.expectEqual(@as(u8, 0), br.levels[0].load(.acquire));
-        try std.testing.expectEqual(@as(u8, 0), br.levels[3].load(.acquire));
-        // A C0 write while NEW is clear turns on both speakers.
-        engine.chip.writeReg(0xc3, @intCast(algorithm & 1));
-        engine.publishLevels();
-        engine.publishChip();
-        try std.testing.expect(br.levels[0].load(.acquire) > 0);
-        try std.testing.expectEqual(br.levels[0].load(.acquire), br.levels[3].load(.acquire));
-        try std.testing.expectEqual(@as(u2, 3), br.chip.read().voices[0].pan);
-        try std.testing.expectEqual(@backingInt(view.OplChanType.four_op_hi), br.chip.read().voices[0].chan_type);
     }
+}
+
+test "clearing NEW reapplies only the last channel register and keeps the pair" {
+    var br = Bridge{};
+    var engine = AudioEngine{ .bridge = &br, .device = undefined, .chip = opal.Opal.init(44100) };
+    engine.chip.writeReg(0x105, 1);
+    engine.chip.writeReg(0x104, 1);
+    engine.chip.writeReg(0xc0, 0);
+    engine.chip.writeReg(0xc3, 0);
+    engine.chip.op[opal.carrierSlot(3)].eg_out = 0;
+    engine.publishLevels();
+    try std.testing.expectEqual(@as(u8, 0), br.levels[0].load(.acquire));
+
+    engine.chip.writeReg(0x105, 0);
+    engine.publishLevels();
+    engine.publishChip();
+    const voices = br.chip.read().voices;
+    try std.testing.expectEqual(@as(u2, 0), voices[0].pan);
+    try std.testing.expectEqual(@as(u2, 3), voices[3].pan);
+    try std.testing.expectEqual(@backingInt(view.OplChanType.four_op_hi), voices[0].chan_type);
+    try std.testing.expect(br.levels[0].load(.acquire) > 0);
+    try std.testing.expectEqual(br.levels[0].load(.acquire), br.levels[3].load(.acquire));
 }
 
 test "the second half of a four operator voice shows the pair's pitch" {
@@ -742,7 +745,7 @@ test "skip advances source, chip, PCM and position without rendering, and stops 
     try std.testing.expectEqual(@as(u32, 1), br.loop_count.load(.acquire));
     try std.testing.expectEqual(@as(u64, 60), br.position_frames.load(.acquire));
     try std.testing.expectEqual(@as(u64, 0), engine.wait);
-    try std.testing.expect(engine.park_after_wait);
+    try std.testing.expect(engine.boundary == .park);
     engine.skip(10);
     try std.testing.expectEqual(@as(u8, 6), song.steps);
     try std.testing.expectEqual(@as(u64, 60), br.position_frames.load(.acquire));
@@ -753,10 +756,14 @@ test "skip advances source, chip, PCM and position without rendering, and stops 
     looping.source = format.MusicSource.init(&looped, "stream");
     looping.skip(55);
     try std.testing.expectEqual(@as(u8, 6), looped.steps);
-    try std.testing.expectEqual(@as(u32, 1), looping_br.loop_count.load(.acquire));
-    try std.testing.expectEqual(@as(u64, 5), looping_br.position_frames.load(.acquire));
+    try std.testing.expectEqual(@as(u32, 0), looping_br.loop_count.load(.acquire));
+    try std.testing.expectEqual(@as(u64, 55), looping_br.position_frames.load(.acquire));
     try std.testing.expectEqual(@as(u64, 5), looping.wait);
-    try std.testing.expect(!looping.park_after_wait);
+    try std.testing.expect(looping.boundary == .final_interval);
+    looping.skip(5);
+    try std.testing.expectEqual(@as(u32, 1), looping_br.loop_count.load(.acquire));
+    try std.testing.expectEqual(@as(u64, 0), looping_br.position_frames.load(.acquire));
+    try std.testing.expect(looping.boundary == .none);
 
     const Silent = struct {
         steps: u8 = 0,
@@ -782,6 +789,40 @@ test "skip advances source, chip, PCM and position without rendering, and stops 
     try std.testing.expectEqual(@as(u64, 1 << 49), silent_engine.wait);
 }
 
+test "render yields on a run of zero-frame steps that skip can finish" {
+    const Source = struct {
+        steps: u32 = 0,
+
+        pub fn step(self: *@This(), _: format.Chip) format.StepResult {
+            self.steps += 1;
+            return .{ .frames = if (self.steps <= max_render_stall + 1) 0 else 8 };
+        }
+
+        pub fn playhead(self: *const @This()) view.Playhead {
+            return .{ .tick = self.steps };
+        }
+
+        pub fn info(_: *@This()) format.TrackInfo {
+            return .{ .format_name = "test" };
+        }
+        pub fn deinit(_: *@This(), _: std.mem.Allocator) void {}
+    };
+    var state = Source{};
+    var br = Bridge{};
+    var engine = AudioEngine{ .device = undefined, .bridge = &br, .chip = opal.Opal.init(44100), .source = format.MusicSource.init(&state, "stream") };
+    br.sequence.write(.{ .channels = 11 });
+    var buf: [8]i16 = undefined;
+    engine.render(&buf);
+    try std.testing.expectEqual(max_render_stall + 1, state.steps);
+    try std.testing.expectEqual(state.steps, br.playhead.read().tick);
+    try std.testing.expectEqual(@as(u16, 0), br.sequence.read().channels);
+    try std.testing.expectEqual(@as(u64, 4), br.position_frames.load(.acquire));
+    state.steps = 0;
+    engine.skip(4);
+    try std.testing.expectEqual(max_render_stall + 2, state.steps);
+    try std.testing.expectEqual(@as(u64, 4), engine.wait);
+}
+
 test "PCM rendering respects tick boundaries, gain, pause and final frames" {
     const Source = struct {
         ticks: u8 = 0,
@@ -793,7 +834,7 @@ test "PCM rendering respects tick boundaries, gain, pause and final frames" {
         }
 
         pub fn renderPcm(self: *@This(), samples: []i32) void {
-            for (samples) |*sample| sample.* += @as(i32, self.ticks) * 1000;
+            for (samples) |*sample| sample.* += @as(i32, self.ticks) * 20_000;
             self.rendered += samples.len / 2;
         }
 
@@ -809,16 +850,23 @@ test "PCM rendering respects tick boundaries, gain, pause and final frames" {
     var engine = AudioEngine{ .device = undefined, .bridge = &br, .chip = opal.Opal.init(44100), .source = format.MusicSource.init(&state, "stream") };
     var buf: [8]i16 = undefined;
     engine.render(&buf);
-    try std.testing.expectEqualSlices(i16, &.{ 500, 500, 500, 500, 500, 500, 1000, 1000 }, &buf);
+    try std.testing.expectEqualSlices(i16, &.{ 10_000, 10_000, 10_000, 10_000, 10_000, 10_000, 20_000, 20_000 }, &buf);
+    try std.testing.expectEqual(0, br.loop_count.load(.acquire));
+    try std.testing.expectEqual(4, br.position_frames.load(.acquire));
     br.paused.store(true, .release);
     engine.render(&buf);
     try std.testing.expectEqualSlices(i16, &@as([8]i16, @splat(0)), &buf);
     try std.testing.expectEqual(@as(usize, 4), state.rendered);
     br.paused.store(false, .release);
     br.muted.store(true, .release);
+    engine.level_countdown = 0;
+    br.pcm_peak.store(0, .release);
     engine.render(&buf);
     try std.testing.expectEqualSlices(i16, &@as([8]i16, @splat(0)), &buf);
+    try std.testing.expectEqual(@as(u8, 255), br.pcm_peak.load(.acquire));
     try std.testing.expectEqual(@as(usize, 6), state.rendered);
+    try std.testing.expectEqual(1, br.loop_count.load(.acquire));
+    try std.testing.expectEqual(6, br.position_frames.load(.acquire));
     try std.testing.expectEqual(@as(u8, 2), state.ticks);
     try std.testing.expect(br.paused.load(.acquire));
 }

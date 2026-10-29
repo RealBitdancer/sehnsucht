@@ -5,13 +5,14 @@
 
 const std = @import("std");
 const fmt = @import("../format.zig");
+const fm = @import("../fm.zig");
 const view = @import("../view.zig");
 const binary = @import("../binary.zig");
 
 pub const format_name = "LAA";
 pub const extensions = &.{".laa"};
 pub const visualizer_name = "sequence";
-pub const view_caps = view.ViewCaps{ .sequence = true, .instruments = true };
+pub const view_caps = view.ViewCaps.forSource(Source);
 pub const format = fmt.Format.init(@This());
 
 const callback_hz = 250;
@@ -26,9 +27,6 @@ const max_segments = 64;
 const endless_loop_count = 100;
 const probe_secs = 30 * 60;
 const probe_steps: u32 = 1 << 22;
-
-const op1 = [9]u8{ 0, 1, 2, 8, 9, 10, 16, 17, 18 };
-const op2 = [9]u8{ 3, 4, 5, 11, 12, 13, 19, 20, 21 };
 
 const SetParam = struct { base: u8, shift: u3, mask: u8, inversion: u8 };
 
@@ -231,49 +229,45 @@ const Parser = struct {
 
     fn readTrack(self: *Parser, body: []const u8, offset: u32) !Track {
         const first: u32 = @intCast(self.events.items.len);
-        var r = binary.Reader{ .data = body };
+        var r: std.Io.Reader = .fixed(body);
         var tick: u32 = 0;
         var status: u8 = 0;
-        while (r.pos < body.len) {
-            tick = std.math.add(u32, tick, try r.vlq()) catch return error.InvalidMusicData;
-            var b = try r.byte();
-            if (b < 0x80) {
-                if (status == 0) return error.InvalidMusicData;
-                r.pos -= 1;
-                b = status;
-            }
-            status = b;
+        while (r.bufferedLen() > 0) {
+            tick = std.math.add(u32, tick, try binary.vlq(&r)) catch return error.InvalidMusicData;
+            if (try r.peekByte() >= 0x80) status = try r.takeByte();
+            if (status == 0) return error.InvalidMusicData;
+            const b = status;
             var ev = Event{ .tick = tick, .kind = .ignored, .channel = @truncate(b) };
             switch (b >> 4) {
                 8, 9 => {
-                    const note = try r.byte();
-                    const velocity = try r.byte();
+                    const note = try r.takeByte();
+                    const velocity = try r.takeByte();
                     ev.kind = if (b >> 4 == 9 and velocity != 0) .note_on else .note_off;
                     ev.args[0] = note;
                     ev.args[1] = velocity;
                     self.used[ev.channel] = true;
                 },
                 0xa, 0xe => {
-                    ev.args[0] = try r.byte();
-                    ev.args[1] = try r.byte();
+                    ev.args[0] = try r.takeByte();
+                    ev.args[1] = try r.takeByte();
                     if (b >> 4 == 0xe) ev.kind = .pitch_bend;
                 },
                 0xb => {
                     ev.kind = .control;
-                    ev.args[0] = try r.byte();
-                    ev.args[1] = try r.byte();
+                    ev.args[0] = try r.takeByte();
+                    ev.args[1] = try r.takeByte();
                 },
                 0xc => {
                     ev.kind = .program;
-                    ev.args[0] = try r.byte();
+                    ev.args[0] = try r.takeByte();
                 },
-                0xd => _ = try r.byte(),
+                0xd => _ = try r.takeByte(),
                 else => switch (b) {
-                    0xf0 => try self.sysex(&ev, try r.take(try r.vlq())),
-                    0xf7 => _ = try r.take(try r.vlq()),
+                    0xf0 => try self.sysex(&ev, try r.take(try binary.vlq(&r))),
+                    0xf7 => _ = try r.take(try binary.vlq(&r)),
                     0xff => {
-                        const kind = try r.byte();
-                        const bytes = try r.take(try r.vlq());
+                        const kind = try r.takeByte();
+                        const bytes = try r.take(try binary.vlq(&r));
                         if (kind == 0x2f) break;
                         if (kind == 0x51 and bytes.len >= 3) {
                             ev.kind = .tempo;
@@ -491,10 +485,10 @@ const Source = struct {
         var val = value;
         var reg: u8 = undefined;
         if (p <= 12) {
-            reg = op2[ch];
+            reg = @intCast(fm.operator_offsets[ch] + 3);
         } else if (p <= 25) {
             p -= 13;
-            reg = op1[ch];
+            reg = @intCast(fm.operator_offsets[ch]);
         } else if (p <= 27) {
             p -= 13;
             reg = ch;
@@ -516,10 +510,10 @@ const Source = struct {
         var p = param;
         var reg: u8 = undefined;
         if (p <= 12) {
-            reg = op2[ch];
+            reg = @intCast(fm.operator_offsets[ch] + 3);
         } else if (p <= 25) {
             p -= 13;
-            reg = op1[ch];
+            reg = @intCast(fm.operator_offsets[ch]);
         } else if (p <= 27) {
             p -= 13;
             reg = ch;
@@ -714,8 +708,8 @@ const Source = struct {
         vol2 = volume_table[@intCast(volLookup(vol2, c))];
         if (v.two_chan) vol1 = volume_table[@intCast(volLookup(vol1, c))];
 
-        const m = op1[vi];
-        const k = op2[vi];
+        const m: u8 = @intCast(fm.operator_offsets[vi]);
+        const k = m + 3;
         self.write(0x20 + m, ins[0]);
         self.write(0x40 + m, (ins[1] | 0x3f) - @as(u8, @intCast(vol1)));
         self.write(0x60 + m, ~ins[2]);
@@ -1300,23 +1294,20 @@ const Source = struct {
     }
 
     pub fn sequenceView(self: *Source) view.SequenceView {
-        return .{
-            .ctx = self,
+        return .init(self, .{
             .kind = .linear_midi,
             .track_count = 16,
             .channel_count = 16,
             .tick_rate = self.ppqn * 2,
             .length_ticks = self.events[self.events.len - 1].at,
-            .track = track,
-            .eventLexicon = eventLexicon,
-            .eventsInRange = eventsInRange,
-            .eventAt = eventAt,
             .event_count = @intCast(self.events.len),
-        };
+        });
     }
 
     pub fn instrumentBank(self: *Source) view.InstrumentBank {
-        return .{ .ctx = self, .count = @intCast(self.instruments.len), .get = instrument };
+        return .init(self, .{
+            .count = @intCast(self.instruments.len),
+        });
     }
 
     pub fn deinit(self: *Source, gpa: std.mem.Allocator) void {
@@ -1325,139 +1316,113 @@ const Source = struct {
         gpa.free(self.instruments);
         gpa.destroy(self);
     }
-};
 
-fn source(ptr: *anyopaque) *Source {
-    return @ptrCast(@alignCast(ptr));
-}
+    pub fn trackAt(self: *Source, index: u16) view.SequenceTrack {
+        if (index >= 16) return .{};
+        return .{ .channel = @intCast(index), .in_use = self.used[index] };
+    }
 
-fn track(ptr: *anyopaque, index: u16) view.SequenceTrack {
-    const self = source(ptr);
-    if (index >= 16) return .{};
-    return .{ .channel = @intCast(index), .in_use = self.used[index] };
-}
+    pub fn eventLexicon(_: *Source, ev: view.SequenceEvent) view.EffectDesc {
+        return switch (ev.payload) {
+            .control => |c| .{ .text = switch (c.cc) {
+                1 => "Modulation",
+                7 => "Volume",
+                10 => "Pan",
+                16 => "Pitch bend range",
+                17 => "Detune",
+                18 => "Priority",
+                64 => "Sustain",
+                123 => "All notes off",
+                else => "",
+            } },
+            .sysex_ref => |code| .{ .text = switch (code) {
+                0 => "Allocate part",
+                1 => "Shut down part",
+                2 => "Start of song",
+                16 => "Part instrument",
+                17 => "Global instrument",
+                33 => "Parameter adjust",
+                48 => "Hook jump",
+                49 => "Hook transpose",
+                50 => "Hook part on/off",
+                51 => "Hook part volume",
+                52 => "Hook program",
+                53 => "Hook part transpose",
+                64 => "Marker",
+                80 => "Loop",
+                81 => "End loop",
+                96 => "Set instrument",
+                else => "",
+            } },
+            else => .{},
+        };
+    }
 
-fn instrument(ptr: *anyopaque, index: u16) view.InstrumentInfo {
-    const self = source(ptr);
-    if (index >= self.instruments.len) return .{};
-    const ins = &self.instruments[index];
-    const b = ins.bytes;
-    return .{ .name = ins.label(), .patch = .{ .opl_2op = .{
-        .ops = .{ fmt.operatorParams(b[0], b[1], ~b[2], ~b[3], b[4]), fmt.operatorParams(b[5], b[6], ~b[7], ~b[8], b[9]), .{}, .{} },
-        .feedback = @truncate(b[10] >> 1),
-        .additive = b[10] & 1 != 0,
-    } } };
-}
-
-fn eventAt(ptr: *anyopaque, index: u32) view.SequenceEvent {
-    const self = source(ptr);
-    if (index >= self.events.len) return .{};
-    const ev = self.events[index];
-    var out = view.SequenceEvent{ .tick = ev.at, .instr_index = index, .channel = ev.channel, .track = ev.channel };
-    switch (ev.kind) {
-        .note_on, .note_off => {
-            out.kind = if (ev.kind == .note_on) .note_on else .note_off;
-            out.payload = .{ .note = .{ .note = ev.args[0], .velocity = ev.args[1] } };
-        },
-        .control => {
-            out.kind = .control;
-            out.payload = .{ .control = .{ .cc = ev.args[0], .value = ev.args[1] } };
-        },
-        .program => {
-            out.kind = .program;
-            out.payload = .{ .program = ev.args[0] };
-        },
-        .part_instrument => {
-            out.kind = .program;
-            out.payload = .{ .program = ev.word(0) };
-        },
-        .pitch_bend => {
-            out.kind = .pitch_bend;
-            out.payload = .{ .pitch_bend = (@as(u16, ev.args[1] & 0x7f) << 7) | (ev.args[0] & 0x7f) };
-        },
-        .tempo => {
-            out.track = view.sequence_unassigned;
-            out.kind = .tempo;
-            out.payload = .{ .tempo = std.mem.readInt(u24, ev.args[0..3], .big) };
-        },
-        .end => {
-            out.track = view.sequence_unassigned;
-            out.kind = .end;
-        },
-        .jump => {
-            out.track = view.sequence_unassigned;
-            const to = ev.word(1);
-            if (ev.args[0] == 0 and to < self.tracks.len and ev.word(3) != 0) {
-                out.kind = .jump;
-                out.payload = .{ .jump = self.tracks[to].offset +| ((@as(u32, ev.word(3)) - 1) * ticks_per_beat + ev.word(5)) };
-            } else {
+    pub fn eventAt(self: *Source, index: u32) view.SequenceEvent {
+        if (index >= self.events.len) return .{};
+        const ev = self.events[index];
+        var out = view.SequenceEvent{ .tick = ev.at, .instr_index = index, .channel = ev.channel, .track = ev.channel };
+        switch (ev.kind) {
+            .note_on, .note_off => {
+                out.kind = if (ev.kind == .note_on) .note_on else .note_off;
+                out.payload = .{ .note = .{ .note = ev.args[0], .velocity = ev.args[1] } };
+            },
+            .control => {
+                out.kind = .control;
+                out.payload = .{ .control = .{ .cc = ev.args[0], .value = ev.args[1] } };
+            },
+            .program => {
+                out.kind = .program;
+                out.payload = .{ .program = ev.args[0] };
+            },
+            .part_instrument => {
+                out.kind = .program;
+                out.payload = .{ .program = ev.word(0) };
+            },
+            .pitch_bend => {
+                out.kind = .pitch_bend;
+                out.payload = .{ .pitch_bend = (@as(u16, ev.args[1] & 0x7f) << 7) | (ev.args[0] & 0x7f) };
+            },
+            .tempo => {
+                out.track = view.sequence_unassigned;
+                out.kind = .tempo;
+                out.payload = .{ .tempo = std.mem.readInt(u24, ev.args[0..3], .big) };
+            },
+            .end => {
+                out.track = view.sequence_unassigned;
+                out.kind = .end;
+            },
+            .jump => {
+                out.track = view.sequence_unassigned;
+                const to = ev.word(1);
+                if (ev.args[0] == 0 and to < self.tracks.len and ev.word(3) != 0) {
+                    out.kind = .jump;
+                    out.payload = .{ .jump = self.tracks[to].offset +| ((@as(u32, ev.word(3)) - 1) * ticks_per_beat + ev.word(5)) };
+                } else {
+                    out.kind = .sysex;
+                    out.payload = .{ .sysex_ref = ev.code };
+                }
+            },
+            else => {
                 out.kind = .sysex;
                 out.payload = .{ .sysex_ref = ev.code };
-            }
-        },
-        else => {
-            out.kind = .sysex;
-            out.payload = .{ .sysex_ref = ev.code };
-            if (ev.kind == .song_start or ev.kind == .global_instrument or ev.kind == .hook_transpose or ev.kind == .loop or ev.kind == .clear_loop) out.track = view.sequence_unassigned;
-        },
-    }
-    return out;
-}
-
-fn eventsInRange(ptr: *anyopaque, tick0: u32, tick1: u32, dest: []view.SequenceEvent) view.EventRange {
-    const self = source(ptr);
-    var lo: usize = 0;
-    var hi = self.events.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (self.events[mid].at < tick0) lo = mid + 1 else hi = mid;
-    }
-    var range = view.EventRange{};
-    while (lo < self.events.len and self.events[lo].at < tick1) : (lo += 1) {
-        if (range.written < dest.len) {
-            dest[range.written] = eventAt(ptr, @intCast(lo));
-            range.written += 1;
+                if (ev.kind == .song_start or ev.kind == .global_instrument or ev.kind == .hook_transpose or ev.kind == .loop or ev.kind == .clear_loop) out.track = view.sequence_unassigned;
+            },
         }
-        range.total_in_range += 1;
+        return out;
     }
-    return range;
-}
 
-fn eventLexicon(_: *anyopaque, ev: view.SequenceEvent) view.EffectDesc {
-    return switch (ev.payload) {
-        .control => |c| .{ .text = switch (c.cc) {
-            1 => "Modulation",
-            7 => "Volume",
-            10 => "Pan",
-            16 => "Pitch bend range",
-            17 => "Detune",
-            18 => "Priority",
-            64 => "Sustain",
-            123 => "All notes off",
-            else => "",
-        } },
-        .sysex_ref => |code| .{ .text = switch (code) {
-            0 => "Allocate part",
-            1 => "Shut down part",
-            2 => "Start of song",
-            16 => "Part instrument",
-            17 => "Global instrument",
-            33 => "Parameter adjust",
-            48 => "Hook jump",
-            49 => "Hook transpose",
-            50 => "Hook part on/off",
-            51 => "Hook part volume",
-            52 => "Hook program",
-            53 => "Hook part transpose",
-            64 => "Marker",
-            80 => "Loop",
-            81 => "End loop",
-            96 => "Set instrument",
-            else => "",
-        } },
-        else => .{},
-    };
-}
+    pub fn instrumentAt(self: *Source, index: u16) view.InstrumentInfo {
+        if (index >= self.instruments.len) return .{};
+        const ins = &self.instruments[index];
+        const b = ins.bytes;
+        return .{ .name = ins.label(), .patch = .{ .opl_2op = .{
+            .ops = .{ fmt.operatorParams(b[0], b[1], ~b[2], ~b[3], b[4]), fmt.operatorParams(b[5], b[6], ~b[7], ~b[8], b[9]), .{}, .{} },
+            .feedback = @truncate(b[10] >> 1),
+            .additive = b[10] & 1 != 0,
+        } } };
+    }
+};
 
 fn readHeader(mdhd: ?[]const u8) Header {
     const d = mdhd orelse return .{};
@@ -1497,7 +1462,7 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
             ppqn = division;
         } else if (std.mem.eql(u8, id, "MTrk")) {
             if (ppqn == null or tracks.items.len >= std.math.maxInt(u16)) return error.InvalidMusicData;
-            const t = try parser.readTrack(body, offset);
+            const t = parser.readTrack(body, offset) catch |err| return binary.musicError(err);
             try tracks.append(gpa, t);
             offset = parser.events.items[t.end - 1].at +| ticks_per_beat;
         }
@@ -1540,19 +1505,6 @@ pub fn load(gpa: std.mem.Allocator, data: []const u8, ctx: fmt.LoadContext) !?fm
 }
 
 // --- tests -------------------------------------------------------------------
-
-const RegRec = struct {
-    regs: [256]u8 = @splat(0),
-
-    fn write(ptr: *anyopaque, reg: u16, value: u8) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        if (reg < self.regs.len) self.regs[reg] = value;
-    }
-    fn flush(_: *anyopaque) void {}
-    fn chip(self: *@This()) fmt.Chip {
-        return .{ .ptr = self, .vtable = &.{ .writeReg = write, .flush = flush } };
-    }
-};
 
 const TestSong = struct {
     buf: [1024]u8 = undefined,
@@ -1607,7 +1559,7 @@ test "LAA plays an iMUSE part instrument and loops at a hook-0 jump" {
     tail.sysex(&.{ 0x83, 0x60 }, 48, &.{0}, &.{ 0, 0, 0, 0, 1, 0, 100 });
     tail.bytes(&.{ 0, 0xff, 0x2f, 0 });
     const data = song.build(testTrack(&body, tail.buf[0..tail.len]));
-    var rec: RegRec = .{};
+    var rec: fmt.TestChip = .{};
     const src = (try load(gpa, data, .{ .sample_rate = 1000, .chip = rec.chip() })).?;
     defer src.deinit(gpa);
     try std.testing.expect(src.info().loop);
@@ -1644,7 +1596,7 @@ test "LAA notes without a valid instrument stay silent" {
     const gpa = std.testing.allocator;
     var song: TestSong = .{};
     const data = song.build(&.{ 0, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0 });
-    var rec: RegRec = .{};
+    var rec: fmt.TestChip = .{};
     const src = (try load(gpa, data, .{ .sample_rate = 1000, .chip = rec.chip() })).?;
     defer src.deinit(gpa);
     _ = src.step(rec.chip());
@@ -1661,7 +1613,7 @@ test "LAA a jump hangs held notes until their release time" {
     tail.bytes(&.{ 0x83, 0x60, 0x80, 60, 0 });
     tail.bytes(&.{ 0x8d, 0x10, 0xff, 0x2f, 0 });
     const data = song.build(testTrack(&body, tail.buf[0..tail.len]));
-    var rec: RegRec = .{};
+    var rec: fmt.TestChip = .{};
     const src = (try load(gpa, data, .{ .sample_rate = 1000, .chip = rec.chip() })).?;
     defer src.deinit(gpa);
     var elapsed: u64 = 0;
@@ -1688,14 +1640,14 @@ test "LAA instrument effects modulate registers over time" {
     body.sysex(&.{0}, 16, &.{ 0, 1 }, &ins);
     body.bytes(&.{ 0, 0x90, 60, 127, 0x8f, 0x00, 0x80, 60, 0, 0, 0xff, 0x2f, 0 });
     const data = song.build(body.buf[0..body.len]);
-    var rec: RegRec = .{};
+    var rec: fmt.TestChip = .{};
     const src = (try load(gpa, data, .{ .sample_rate = 1000, .chip = rec.chip() })).?;
     defer src.deinit(gpa);
     _ = src.step(rec.chip());
     var seen: [64]bool = @splat(false);
     for (0..200) |_| {
         _ = src.step(rec.chip());
-        seen[rec.regs[0x20 + op2[0]] & 0x0f] = true;
+        seen[rec.regs[0x23] & 0x0f] = true;
     }
     var distinct: usize = 0;
     for (seen) |s| distinct += @intFromBool(s);

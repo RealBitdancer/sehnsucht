@@ -63,14 +63,13 @@ AUDIO.CK4      -> AUDIOHED.CK4 and AUDIODCT.CK4
 AUDIOHED.CK4   -> AUDIOT.CK4, falling back to AUDIO.CK4, plus AUDIODCT.CK4
 ```
 
-Resolve companions in the same directory. The same rule applies to URL paths.
-The decoder performs no I/O: it declares the companions through
-`companions`, which returns a `CompanionPaths` value, and the player hands
-it the bytes in `LoadContext.sibling` and `LoadContext.sibling2`, with
-`LoadContext.sibling_is_alt` reporting when the fallback was the file that
-loaded. The dictionary read is tolerant: for an
-uncompressed set its absence is normal, and the decoder demands it only when
-the compressed data file is the one in hand.
+The fetch worker resolves `resourceRequests` in the same directory for
+local files and URLs. `audiot.header` supplies the offset table. When the
+entry is an offset table, `audiot.data` names two candidates. Candidate 0
+is `AUDIOT` and candidate 1 is `AUDIO`. The worker also requests
+`audiot.dict` for `AUDIO` and `AUDIOHED` entries. Only compressed data
+requires a dictionary. The player keeps the candidate number with the
+bytes so a seek uses the same decoder.
 
 ### AUDIOHED layout
 
@@ -254,7 +253,8 @@ so a playlist title may replace it in the player header.
 | No valid offset pair | `EmptyAudioT` |
 | No chunk passes the music filter | `NoMusicInAudioT` |
 
-Companion file read errors propagate from the underlying file or network I/O.
+When all header or data candidates fail, the worker returns the last
+file or network error.
 A corrupt dictionary or a truncated compressed chunk skips that chunk rather
 than failing the archive.
 

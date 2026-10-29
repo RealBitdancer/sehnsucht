@@ -23,7 +23,7 @@ const port1: u16 = 0x100;
 pub const format_name = "VGM";
 pub const extensions = &.{ ".vgm", ".vgz" };
 pub const visualizer_name = "stream";
-pub const view_caps = view.ViewCaps{ .dump = true };
+pub const view_caps = view.ViewCaps.forSource(VgmSource);
 
 const readU16Le = fmt.readU16Le;
 const readU32Le = fmt.readU32Le;
@@ -80,7 +80,6 @@ const VgmSource = struct {
     frac: u32 = 0,
     total_samples: u32 = 0,
     write_count: u32 = 0,
-    opl3: bool,
     clock_ym3812: u32 = 0,
     clock_ym3526: u32 = 0,
     clock_y8950: u32 = 0,
@@ -226,7 +225,7 @@ const VgmSource = struct {
             .game = self.game,
             .system = self.system,
             .format_name = self.format_name,
-            .opl3 = self.opl3,
+            .chip = self.dumpView().chip,
             .loop = self.loop_offset != null,
         };
     }
@@ -475,7 +474,6 @@ pub fn load(
         .version = version,
         .total_samples = readU32Le(inflated, Hdr.total_samples),
         .write_count = countOplWrites(inflated[off..data_end], version, clockRaw(inflated, off, Hdr.ymf262) & 0x4000_0000 != 0),
-        .opl3 = chips.opl3,
         .clock_ym3812 = clockAt(inflated, off, Hdr.ym3812),
         .clock_ym3526 = clockAt(inflated, off, Hdr.ym3526),
         .clock_y8950 = clockAt(inflated, off, Hdr.y8950),
@@ -782,20 +780,6 @@ test "vgm zero-wait run yields before the next delay" {
     try std.testing.expectEqual(@as(u64, 735), second.frames);
 }
 
-const RecChip = struct {
-    regs: [0x400]u8 = @splat(0),
-
-    fn writeReg(ptr: *anyopaque, reg: u16, val: u8) void {
-        const self: *RecChip = @ptrCast(@alignCast(ptr));
-        if (reg < self.regs.len) self.regs[reg] = val;
-    }
-    fn flush(_: *anyopaque) void {}
-    const vtable = fmt.Chip.VTable{ .writeReg = writeReg, .flush = flush };
-    fn chip(self: *RecChip) fmt.Chip {
-        return .{ .ptr = self, .vtable = &vtable };
-    }
-};
-
 test "vgm routes both ports of the second OPL3 without overwriting the first" {
     const gpa = std.testing.allocator;
     var d: std.ArrayList(u8) = .empty;
@@ -818,7 +802,7 @@ test "vgm routes both ports of the second OPL3 without overwriting the first" {
     d.items[0x89] = Cmd.wait_735;
     d.items[0x8a] = Cmd.end;
 
-    var rec = RecChip{};
+    var rec = fmt.TestChip{};
     var src = (try fmt.load(gpa, "dual.vgm", d.items, .{
         .sample_rate = 44100,
         .chip = rec.chip(),
@@ -834,7 +818,7 @@ test "vgm routes both ports of the second OPL3 without overwriting the first" {
     try std.testing.expectEqual(@as(u8, 0x99), rec.regs[0x220]);
     try std.testing.expectEqual(@as(u8, 0x77), rec.regs[0x320]);
     try std.testing.expectEqual(view.ChipKind.dual_opl3, src.views().dump.?.chip);
-    try std.testing.expectEqual(@as(u8, 36), view.visibleVoiceCount(src.views().dump, true, null));
+    try std.testing.expectEqual(@as(u8, 36), src.info().chip.voiceCount());
     try std.testing.expectEqual(@as(u32, 3), src.views().dump.?.write_count);
 }
 
@@ -859,7 +843,7 @@ test "vgm preserves OPL3 panning and counts only decoded register writes" {
         0x62, 0x66,
     };
     @memcpy(data[0x80..][0..commands.len], &commands);
-    var rec: RecChip = .{};
+    var rec: fmt.TestChip = .{};
     const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = rec.chip(), .ext = ".vgm" })).?;
     defer src.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 0), rec.regs[0x105]);
@@ -946,12 +930,6 @@ test "vgz gzip round-trip plays" {
     try std.testing.expectEqual(@as(u64, 735), drained.frames);
 }
 
-test "vgm path labels follow the extension" {
-    try std.testing.expectEqualStrings("VGM", labelForPath("t.vgm"));
-    try std.testing.expectEqualStrings("VGZ", labelForPath("t.vgz"));
-    try std.testing.expectEqualStrings("VGZ", fmt.displayLabelForPath("https://x/tune.VGZ").?);
-}
-
 fn oplVgm(gpa: std.mem.Allocator, clocks: []const [2]u32, commands: []const u8) ![]u8 {
     var d: std.ArrayList(u8) = .empty;
     errdefer d.deinit(gpa);
@@ -975,7 +953,7 @@ test "vgm gives a Y8950 beside a YM3526 its own bank" {
         Cmd.wait_735,
     });
     defer gpa.free(data);
-    var rec = RecChip{};
+    var rec = fmt.TestChip{};
     const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = rec.chip(), .ext = ".vgm" })).?;
     defer src.deinit(gpa);
     try std.testing.expectEqual(@as(u64, 735), src.step(rec.chip()).frames);
@@ -993,7 +971,7 @@ test "vgm keeps second-chip timer writes off the OPL3 pairing registers" {
         Cmd.wait_735,
     });
     defer gpa.free(data);
-    var rec = RecChip{};
+    var rec = fmt.TestChip{};
     const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = rec.chip(), .ext = ".vgm" })).?;
     defer src.deinit(gpa);
     _ = src.step(rec.chip());
@@ -1011,7 +989,7 @@ test "vgm applies a write burst in one step up to the op cap" {
     commands[writes * 3] = Cmd.wait_735;
     const data = try oplVgm(gpa, &.{.{ Hdr.ym3812, 3579545 }}, commands);
     defer gpa.free(data);
-    var rec = RecChip{};
+    var rec = fmt.TestChip{};
     const src = (try load(gpa, data, .{ .sample_rate = 44100, .chip = rec.chip(), .ext = ".vgm" })).?;
     defer src.deinit(gpa);
     try std.testing.expectEqual(@as(u64, 735), src.step(rec.chip()).frames);
